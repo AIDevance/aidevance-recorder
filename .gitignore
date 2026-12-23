@@ -1,0 +1,20 @@
+dist/
+*.exe
+# recordings and transcripts never go here
+*.ogg
+*.opus
+*.wav
+*.m4a
+*.mp3
+*.flac
+*.docx
+*.pdf
+Записи*/
+# keys and tokens
+*.jks
+*.pass
+*.key
+*.pem
+*.env
+.env*
+*token*
