@@ -21,7 +21,7 @@ import (
 
 // Voice - the model: speech.Recognizer; the tests have their own.
 type Voice interface {
-	Recognize(pcm []float32) (string, error)
+	Recognize(pcm []float32) (words string, missed time.Duration, err error)
 	Punctuate(text string) (string, error)
 }
 
@@ -32,11 +32,19 @@ type Line struct {
 	Text    string
 }
 
+// Hole - a sound that gave no words, from Start.
+type Hole struct {
+	Start   time.Duration
+	Channel int
+	Length  time.Duration
+}
+
 // Text of a recording.
 type Text struct {
 	Channels int
 	Length   time.Duration
 	Lines    []Line
+	Holes    []Hole // the long ones: a cough or a knock is not worth a word
 }
 
 // Workers - how many pieces are recognized at once: half of the processor is left to the person.
@@ -47,6 +55,7 @@ type piece struct {
 	start, end int64
 	pcm        []float32
 	words      string
+	missed     time.Duration
 }
 
 // File - the text of a recording. progress - the part of it that is done, 0..1.
@@ -83,12 +92,12 @@ func File(ctx context.Context, path string, v Voice, workers int, progress func(
 				if ctx.Err() != nil {
 					continue
 				}
-				w, err := v.Recognize(speech.Even(p.pcm))
+				w, missed, err := v.Recognize(speech.Even(p.pcm))
 				if err != nil {
 					cancel(err)
 					continue
 				}
-				p.words, p.pcm = strings.TrimSpace(w), nil
+				p.words, p.missed, p.pcm = strings.TrimSpace(w), missed, nil
 				mu.Lock()
 				done = append(done, p)
 				far = max(far, p.end)
@@ -117,6 +126,7 @@ func File(ctx context.Context, path string, v Voice, workers int, progress func(
 	}
 	t := Text{Channels: r.Channels, Length: time.Duration(all) * time.Second / opus.Rate}
 	t.Lines, err = lines(done, v)
+	t.Holes = holes(done)
 	return t, err
 }
 
@@ -170,6 +180,7 @@ func read(ctx context.Context, r *oggopus.Reader, give func(*piece) error) error
 
 const (
 	together = 2 * speech.SampleRate // pieces of one source this near are one paragraph
+	longHole = 5 * time.Second       // this much sound of one piece without words is told of
 	wordsMax = 120                   // a paragraph: enough for the punctuation to see the sense, not too much to read
 )
 
@@ -205,6 +216,18 @@ func lines(ps []*piece, v Voice) ([]Line, error) {
 	return out, nil
 }
 
+// holes - the pieces that gave no words, or not all of them, in the order of the clock.
+func holes(ps []*piece) []Hole {
+	var out []Hole
+	for _, p := range ps {
+		if p.missed >= longHole {
+			out = append(out, Hole{time.Duration(p.start) * time.Second / speech.SampleRate, p.ch, p.missed})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Start < out[j].Start })
+	return out
+}
+
 // Plain - only what was said: for a dictation, to be pasted anywhere.
 func (t Text) Plain() string {
 	s := make([]string, len(t.Lines))
@@ -224,25 +247,38 @@ func (t Text) Dictation() bool {
 	return t.Length < 5*time.Minute
 }
 
-// String - the text as it is read: the time and, with two sources, who; a dictation - plain.
+// String - the text as it is read: the time and, with two sources, who; a dictation - plain. A hole is told of in its place.
 func (t Text) String() string {
-	if t.Dictation() {
-		return t.Plain()
+	type entry struct {
+		at    time.Duration
+		ch    int
+		words string
 	}
-	var b strings.Builder
-	for i, l := range t.Lines {
-		if i > 0 {
-			b.WriteString("\n\n")
+	var all []entry
+	if !t.Dictation() {
+		for _, l := range t.Lines {
+			all = append(all, entry{l.Start, l.Channel, l.Text})
 		}
-		s := int(l.Start / time.Second)
-		fmt.Fprintf(&b, "[%d:%02d:%02d]", s/3600, s/60%60, s%60)
+	}
+	for _, h := range t.Holes {
+		if t.Dictation() && len(t.Lines) > 0 && h.Channel != t.Lines[0].Channel {
+			continue // music beside a dictation
+		}
+		all = append(all, entry{h.Start, h.Channel, fmt.Sprintf("(%d с звука без слов: шум, музыка или неразобранная речь)", int(h.Length.Seconds()))})
+	}
+	sort.SliceStable(all, func(i, j int) bool { return all[i].at < all[j].at })
+	var out []string
+	if t.Dictation() && len(t.Lines) > 0 {
+		out = append(out, t.Plain())
+	}
+	for _, e := range all {
+		s, who := int(e.at/time.Second), ""
 		if t.Channels == 2 {
-			b.WriteString([]string{" Микрофон:", " Компьютер:"}[l.Channel])
+			who = []string{" Микрофон:", " Компьютер:"}[e.ch]
 		}
-		b.WriteByte(' ')
-		b.WriteString(l.Text)
+		out = append(out, fmt.Sprintf("[%d:%02d:%02d]%s %s", s/3600, s/60%60, s%60, who, e.words))
 	}
-	return b.String()
+	return strings.Join(out, "\n\n")
 }
 
 // ErrNothing - no speech was found.

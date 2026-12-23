@@ -60,14 +60,14 @@ type voice struct {
 	l speech.Lang
 }
 
-func (v voice) Recognize([]float32) (string, error) {
+func (v voice) Recognize([]float32) (string, time.Duration, error) {
 	if v.s.slow != nil {
 		<-v.s.slow
 	}
 	if v.l == speech.English {
-		return "hello", nil
+		return "hello", 0, nil
 	}
-	return "проверка связи", nil
+	return "проверка связи", 0, nil
 }
 func (v voice) Punctuate(t string) (string, error) { return strings.ToUpper(t[:2]) + t[2:] + ".", nil }
 func (v voice) Close()                             {}

@@ -15,9 +15,12 @@ import (
 )
 
 // echo - says how long and how high the sound of a piece is: «low5» - five seconds of the low tone.
-type echo struct{ err error }
+type echo struct {
+	err  error
+	deaf time.Duration // a longer sound gives it no words
+}
 
-func (e echo) Recognize(s []float32) (string, error) {
+func (e echo) Recognize(s []float32) (string, time.Duration, error) {
 	cross := 0
 	for i := 1; i < len(s); i++ {
 		if s[i-1] < 0 && s[i] >= 0 {
@@ -28,7 +31,10 @@ func (e echo) Recognize(s []float32) (string, error) {
 	if float64(cross)/float64(len(s))*16000 > 600 {
 		name = "high"
 	}
-	return name, e.err
+	if d := time.Duration(len(s)) * time.Second / 16000; e.deaf > 0 && d > e.deaf {
+		return "", d, e.err
+	}
+	return name, 0, e.err
 }
 func (e echo) Punctuate(t string) (string, error) { return t + ".", nil }
 
@@ -119,10 +125,27 @@ func TestDictation(t *testing.T) {
 	}
 }
 
+// What gave no words is told of in its place; a short one is not.
+func TestHoles(t *testing.T) {
+	deaf := echo{deaf: 4 * time.Second}
+	p := file(t, 40, [][2]float64{{2, 4}, {8, 18}, {25, 27}}, [][2]float64{{30, 32}})
+	x, err := File(context.Background(), p, deaf, 2, nil)
+	if err != nil || len(x.Holes) != 1 {
+		t.Fatalf("%+v, %v", x, err)
+	}
+	if s := strings.Split(x.String(), "\n\n"); len(s) != 4 || !strings.HasPrefix(s[1], "[0:00:07] Микрофон: (10 с звука без слов") {
+		t.Errorf("%q", s)
+	}
+	x, err = File(context.Background(), file(t, 30, [][2]float64{{1, 3}, {8, 18}}), deaf, 2, nil)
+	if s := x.String(); err != nil || !strings.HasPrefix(s, "low.\n\n[0:00:07] (10 с") {
+		t.Errorf("a dictation: %q, %v", s, err)
+	}
+}
+
 func TestStopsAndFails(t *testing.T) {
 	p := file(t, 60, [][2]float64{{1, 4}, {6, 9}, {12, 20}, {25, 40}})
 	bad := errors.New("the model broke")
-	if _, err := File(context.Background(), p, echo{bad}, 2, nil); !errors.Is(err, bad) {
+	if _, err := File(context.Background(), p, echo{err: bad}, 2, nil); !errors.Is(err, bad) {
 		t.Errorf("a failure of the model: %v", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())

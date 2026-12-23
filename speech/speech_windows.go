@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -113,12 +114,17 @@ func narrow(dir string) string {
 	return dir
 }
 
-// Recognize the words of one piece of sound (SampleRate, mono, at most half a minute). Safe on several threads at once.
-func (r *Recognizer) Recognize(pcm []float32) (string, error) {
+// Recognize the words of one piece of sound (SampleRate, mono, at most half a minute). missed - how much of it gave no words:
+// noise, music, or a speech the model did not make out (the engine does not tell which); a long one is worth showing to the
+// person, so that a text with a hole is not taken for a whole one. Safe on several threads at once.
+func (r *Recognizer) Recognize(pcm []float32) (words string, missed time.Duration, err error) {
+	var n int
 	if r.Lang == English {
-		return english(pcm, r.one)
+		words, n, err = english(pcm, r.one)
+	} else if words, err = r.one(pcm); strings.TrimSpace(words) == "" {
+		n = len(pcm)
 	}
-	return r.one(pcm)
+	return words, time.Duration(n) * time.Second / SampleRate, err
 }
 
 func (r *Recognizer) one(pcm []float32) (string, error) {

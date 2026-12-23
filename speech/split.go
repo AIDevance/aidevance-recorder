@@ -33,8 +33,8 @@ func quietest(pcm []float32, from, to int) int {
 }
 
 // english - the text of a sound of any length. A part that came out empty is tried once more in halves: the engine does not
-// tell a failure from silence, and lost words must not pass for silence.
-func english(pcm []float32, one func([]float32) (string, error)) (string, error) {
+// tell a failure from silence, and lost words must not pass for silence. What is still empty is counted: samples missed.
+func english(pcm []float32, one func([]float32) (string, error)) (text string, missed int, err error) {
 	var words []string
 	add := func(p []float32) (bool, error) {
 		w, err := one(p)
@@ -46,17 +46,25 @@ func english(pcm []float32, one func([]float32) (string, error)) (string, error)
 	for _, p := range split(pcm, englishMost, englishBack) {
 		ok, err := add(p)
 		if err != nil {
-			return "", err
+			return "", 0, err
 		}
-		if ok || len(p) <= englishLess {
+		if ok {
+			continue
+		}
+		if len(p) <= englishLess {
+			missed += len(p)
 			continue
 		}
 		at := quietest(p, len(p)/3, len(p)*2/3)
 		for _, h := range [][]float32{p[:at], p[at:]} {
-			if _, err := add(h); err != nil {
-				return "", err
+			ok, err := add(h)
+			if err != nil {
+				return "", 0, err
+			}
+			if !ok {
+				missed += len(h)
 			}
 		}
 	}
-	return strings.Join(words, " "), nil
+	return strings.Join(words, " "), missed, nil
 }

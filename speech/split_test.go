@@ -40,18 +40,30 @@ func TestSplit(t *testing.T) {
 func TestEnglishAsksAgain(t *testing.T) {
 	pcm := make([]float32, 20*SampleRate)
 	calls := 0
-	w, err := english(pcm, func(p []float32) (string, error) {
+	w, missed, err := english(pcm, func(p []float32) (string, error) {
 		calls++
 		if len(p) > 5*SampleRate {
 			return " ", nil
 		}
 		return fmt.Sprint("w", calls), nil
 	})
-	if err != nil || w == "" {
-		t.Fatal(w, err)
+	if err != nil || w == "" || missed != 0 {
+		t.Fatal(w, missed, err)
 	}
 	calls = 0
-	if w, err := english(pcm, func([]float32) (string, error) { calls++; return "", nil }); w != "" || err != nil || calls > 12 {
-		t.Fatal(w, err, calls)
+	w, missed, err = english(pcm, func([]float32) (string, error) { calls++; return "", nil })
+	if w != "" || missed != len(pcm) || err != nil || calls > 12 {
+		t.Fatal(w, missed, err, calls)
+	}
+	// one part of it is never heard: the rest is given, the hole is counted
+	calls = 0
+	w, missed, err = english(pcm, func([]float32) (string, error) {
+		if calls++; calls <= 3 {
+			return "", nil
+		}
+		return "w", nil
+	})
+	if w == "" || err != nil || missed < 5*SampleRate || missed > englishMost {
+		t.Fatal(w, missed, err)
 	}
 }
