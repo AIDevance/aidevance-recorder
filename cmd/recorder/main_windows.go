@@ -8,13 +8,18 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
+	"sync"
 	"syscall"
+	"time"
+	"unsafe"
 
 	"gioui.org/app"
 	"gioui.org/io/event"
 	"golang.org/x/sys/windows"
 
 	"aidevance-recorder/engine"
+	"aidevance-recorder/speech"
 	"aidevance-recorder/ui"
 	"aidevance-recorder/wasapi"
 )
@@ -22,9 +27,11 @@ import (
 var version = "dev" // the VERSION file, by build.sh
 
 type settings struct {
-	Mic      bool   `json:"mic"`
-	Computer bool   `json:"computer"`
-	Folder   string `json:"folder,omitempty"` // "" - Desktop\Записи встреч
+	Mic      bool                 `json:"mic"`
+	Computer bool                 `json:"computer"`
+	Folder   string               `json:"folder,omitempty"` // "" - Desktop\Записи встреч
+	Text     speech.Lang          `json:"text"`             // the text wanted after a recording: "ru", "en", ""
+	Langs    map[speech.Lang]bool `json:"langs,omitempty"`  // the languages used here
 }
 
 var (
@@ -81,16 +88,26 @@ func run(dir string) {
 		}
 	}
 	awake := keepAwake()
+	var mu sync.Mutex
+	save := func(change func()) {
+		mu.Lock()
+		defer mu.Unlock()
+		change()
+		if b, err := json.MarshalIndent(set, "", "  "); err == nil && os.MkdirAll(dir, 0o700) == nil {
+			_ = os.WriteFile(file, b, 0o600)
+		}
+	}
+	store := speech.Shared()
+	go store.Sweep()
 	var u *ui.UI
 	u = ui.New(ui.Config{
 		Engine: engine.New(wasapi.Clock, wasapi.Microphone(), wasapi.Computer()), Version: version, Folder: folder,
 		Mic: set.Mic, Computer: set.Computer, Denied: wasapi.ErrDenied, Fonts: fonts,
 		Save: func(mic, computer bool) {
-			set.Mic, set.Computer = mic, computer
-			if b, err := json.MarshalIndent(set, "", "  "); err == nil && os.MkdirAll(dir, 0o700) == nil {
-				_ = os.WriteFile(file, b, 0o600)
-			}
+			save(func() { set.Mic, set.Computer = mic, computer })
 		},
+		Copy: copyText, Speech: models{store}, Lang: set.Text, Langs: set.Langs,
+		SaveText: func(l speech.Lang, on map[speech.Lang]bool) { save(func() { set.Text, set.Langs = l, on }) },
 		Open: func(path string) error {
 			p, err := windows.UTF16PtrFromString(path)
 			if err != nil {
@@ -226,4 +243,46 @@ func (i *instance) on(what string, do func()) {
 		}
 		do()
 	}
+}
+
+// models - the store as the window sees it.
+type models struct{ speech.Store }
+
+func (m models) Open(l speech.Lang) (ui.Voice, error) { return speech.Open(m.Store, l) }
+
+// copyText to the clipboard.
+func copyText(s string) error {
+	u, err := windows.UTF16FromString(strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\n", "\r\n"))
+	if err != nil {
+		return err
+	}
+	runtime.LockOSThread() // the clipboard belongs to a thread while it is open
+	defer runtime.UnlockOSThread()
+	k := windows.NewLazySystemDLL("kernel32.dll")
+	var ok uintptr
+	for range 20 { // another program may hold it for a moment
+		if ok, _, err = user32.NewProc("OpenClipboard").Call(0); ok != 0 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if ok == 0 {
+		return err
+	}
+	defer user32.NewProc("CloseClipboard").Call()
+	h, _, err := k.NewProc("GlobalAlloc").Call(2 /* GMEM_MOVEABLE */, uintptr(len(u)*2))
+	if h == 0 {
+		return err
+	}
+	p, _, err := k.NewProc("GlobalLock").Call(h)
+	if p == 0 {
+		return err
+	}
+	k.NewProc("RtlMoveMemory").Call(p, uintptr(unsafe.Pointer(&u[0])), uintptr(len(u)*2))
+	k.NewProc("GlobalUnlock").Call(h)
+	user32.NewProc("EmptyClipboard").Call()
+	if ok, _, err = user32.NewProc("SetClipboardData").Call(13 /* CF_UNICODETEXT */, h); ok == 0 {
+		return err
+	}
+	return nil // the clipboard has the memory now
 }

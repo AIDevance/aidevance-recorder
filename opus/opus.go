@@ -84,32 +84,32 @@ func (e *Encoder) Close() {
 	}
 }
 
-// Decoder - for the tests: what was written is heard.
+// Decoder - a recording heard again: 48 kHz, or 16 kHz for speech to text (libopus gives either).
 type Decoder struct {
-	d  *C.OpusDecoder
-	ch int
+	d   *C.OpusDecoder
+	ch  int
+	out []float32
 }
 
-func NewDecoder(channels int) (*Decoder, error) {
+func NewDecoder(channels, rate int) (*Decoder, error) {
 	var code C.int
-	d := C.opus_decoder_create(Rate, C.int(channels), &code)
+	d := C.opus_decoder_create(C.opus_int32(rate), C.int(channels), &code)
 	if code != C.OPUS_OK || d == nil {
 		return nil, fail("decoder", code)
 	}
-	return &Decoder{d, channels}, nil
+	return &Decoder{d, channels, make([]float32, 5760*channels)}, nil
 }
 
-// Decode a packet to interleaved samples.
+// Decode a packet to interleaved samples; they are good until the next Decode.
 func (d *Decoder) Decode(p []byte) ([]float32, error) {
 	if len(p) == 0 {
 		return nil, errors.New("opus decode: empty packet")
 	}
-	out := make([]float32, 5760*d.ch)
-	n := C.dec_do(d.d, (*C.uchar)(unsafe.Pointer(&p[0])), C.int(len(p)), (*C.float)(unsafe.Pointer(&out[0])), 5760)
+	n := C.dec_do(d.d, (*C.uchar)(unsafe.Pointer(&p[0])), C.int(len(p)), (*C.float)(unsafe.Pointer(&d.out[0])), 5760)
 	if n < 0 {
 		return nil, fail("decode", C.int(n))
 	}
-	return out[:int(n)*d.ch], nil
+	return d.out[:int(n)*d.ch], nil
 }
 
 func (d *Decoder) Close() { C.opus_decoder_destroy(d.d) }

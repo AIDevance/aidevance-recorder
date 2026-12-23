@@ -19,6 +19,7 @@ import (
 	"gioui.org/unit"
 
 	"aidevance-recorder/engine"
+	"aidevance-recorder/speech"
 )
 
 var t0 = time.Now()
@@ -41,7 +42,7 @@ func (f fake) Run(stop <-chan struct{}, got func(engine.Block), state func(engin
 		if f.loud {
 			b := make([]float32, 480)
 			for i := range b {
-				b[i] = 0.2 * float32(i%2*2-1)
+				b[i] = 0.2 * float32(i/60%2*2-1) // 400 Hz
 			}
 			got(engine.Block{At: clock() - 10*time.Millisecond, PCM: b})
 		}
@@ -59,6 +60,9 @@ type rig struct {
 	on     bool
 	shut   bool
 	dp     int // pixels a dp
+	lang   speech.Lang
+	langs  map[speech.Lang]bool
+	copied string
 }
 
 func newRig(t *testing.T, mic, pc fake, tm, tc bool) *rig {
@@ -193,10 +197,16 @@ func TestListensInFront(t *testing.T) {
 	if !on() {
 		t.Fatal("a recording lost its microphone")
 	}
+	if r.u.calm.Load() {
+		t.Error("the clock of a recording stands still behind other windows")
+	}
 	r.press("Остановить")
 	r.until("stopped", func() bool { return !r.status().On && r.idle() })
 	if r.frame(); on() {
 		t.Error("listened to behind other windows")
+	}
+	if !r.u.calm.Load() {
+		t.Error("drawn ten times a second for nothing")
 	}
 }
 
@@ -263,7 +273,7 @@ func TestPicture(t *testing.T) {
 		}
 	}
 	r.u.th.Shaper = shaper(r.u.c.Fonts)
-	r.u.c.Version = "0.1"
+	r.u.c.Version = "0.2.0"
 	w, err := headless.NewWindow(960, 1280)
 	if err != nil {
 		t.Skip("no GPU here: ", err)
@@ -302,4 +312,23 @@ func TestPicture(t *testing.T) {
 	r.until("stopped", func() bool { return !r.status().On && r.idle() })
 	r.u.scan()
 	shot("saved.png")
+	s := &store{here: map[speech.Lang]bool{speech.Russian: true}, slow: make(chan struct{})}
+	r.u.c.Speech, r.u.c.SaveText = s, func(speech.Lang, map[speech.Lang]bool) {}
+	r.u.c.Langs = map[speech.Lang]bool{speech.Russian: true}
+	r.u.text = newTextState(r.u.c)
+	r.press("Скрыть")
+	r.press("Русский")
+	r.press("Настроить")
+	r.press("Английская расшифровка")
+	shot("models.png")
+	r.press("← Назад")
+	r.u.toText(r.u.files[0].path, speech.Russian, false)
+	r.see("в текст…")
+	shot("text-main.png")
+	close(s.slow)
+	r.until("no work", func() bool { r.u.mu.Lock(); defer r.u.mu.Unlock(); return len(r.u.text.jobs) == 0 })
+	if f := os.Getenv("RECORDER_SHOT_TEXT"); f != "" {
+		r.u.show(f)
+		shot("text.png")
+	}
 }

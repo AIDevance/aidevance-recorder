@@ -54,7 +54,7 @@ func decode(t *testing.T, path string) (ch int, pcm [][]float32) {
 		t.Fatal(err)
 	}
 	ch, ps := oggopus.Packets(b)
-	d, err := opus.NewDecoder(ch)
+	d, err := opus.NewDecoder(ch, Rate)
 	if err != nil {
 		t.Fatal(err)
 	}

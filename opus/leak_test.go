@@ -12,7 +12,7 @@ func TestChannelsApart(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer e.Close()
-	d, err := NewDecoder(2)
+	d, err := NewDecoder(2, Rate)
 	if err != nil {
 		t.Fatal(err)
 	}

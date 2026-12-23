@@ -18,3 +18,6 @@ dist/
 *.env
 .env*
 *token*
+# transcripts
+*.txt
+!THIRD-PARTY.txt

@@ -1,0 +1,130 @@
+{
+ "schema": 1,
+ "packages": [
+  {
+   "id": "engine-windows-amd64",
+   "version": "1.13.8-1",
+   "description": "sherpa-onnx 1.13.8 with onnxruntime, Windows x64, no extra runtime needed",
+   "file": "engine-windows-amd64-1.13.8-1.zip",
+   "size": 7803769,
+   "sha256": "08bdaee9e445e44db3e18ccd8d3bcf7cc1ef06555a1cc5254d5503fe2d04eab1",
+   "files": [
+    {
+     "name": "onnxruntime-LICENSE.txt",
+     "size": 1073,
+     "sha256": "2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c"
+    },
+    {
+     "name": "onnxruntime-ThirdPartyNotices.txt",
+     "size": 334795,
+     "sha256": "d8696258afcf9df7827a5e01d6b6d55ee9b461b4e82020f5f48242deb9cc2270"
+    },
+    {
+     "name": "onnxruntime.dll",
+     "size": 17799168,
+     "sha256": "7f66f939a881baf4f46a2216496798edf4a1429878b646d12674aa62f27d8a25"
+    },
+    {
+     "name": "sherpa-onnx-LICENSE.txt",
+     "size": 11358,
+     "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    {
+     "name": "sherpa-onnx-c-api.dll",
+     "size": 3249664,
+     "sha256": "86c7807d12982aa31c5cae57c686f30df9e5d5db4309b314d1efd5c873a8333c"
+    }
+   ]
+  },
+  {
+   "id": "ru",
+   "version": "1",
+   "description": "Russian speech to text, with punctuation",
+   "file": "ru-1.zip",
+   "size": 42973034,
+   "sha256": "965c0b5e69ccc170e053a519a560dbcd3e7d3fc5a65916723117d78a84f28705",
+   "files": [
+    {
+     "name": "LICENSE-Apache-2.0.txt",
+     "size": 11358,
+     "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    {
+     "name": "NOTICE.txt",
+     "size": 648,
+     "sha256": "4410e9794c7fb75e9e3147034989ff869caf0b2b6834d9583e30123cbef5883e"
+    },
+    {
+     "name": "decoder.onnx",
+     "size": 2093080,
+     "sha256": "89b3088a9e20e1ef7f2e85ce1a3478afe6a9c4ac57369cabcc4beb8e95328ea0"
+    },
+    {
+     "name": "encoder.int8.onnx",
+     "size": 26214060,
+     "sha256": "e0db705e94ec35d803b1df4f40cda23d064e1142977c80ab288430b109777a9d"
+    },
+    {
+     "name": "joiner.int8.onnx",
+     "size": 259417,
+     "sha256": "b55784b071ab7512eab4c7c44e4f5478284ef33c83562cc6a249b972515a31e5"
+    },
+    {
+     "name": "punct-config.json",
+     "size": 2527,
+     "sha256": "6924a8cf41ec2bd3a3aa73a387ae0ccd0aed253ec7cac4d2f53c7d27440891eb"
+    },
+    {
+     "name": "punct-tokenizer.json",
+     "size": 2413439,
+     "sha256": "7ca617388c2092a3a84272025c52bbf3c6db0aee225c0351186295c0b5d3ddc6"
+    },
+    {
+     "name": "punct.int8.onnx",
+     "size": 29259673,
+     "sha256": "b105da023474d98aa13ba18953ae67b04b17bd0595034bc06030c17536893933"
+    },
+    {
+     "name": "tokens.txt",
+     "size": 6388,
+     "sha256": "93bbbc0bae6b78c0bbb743d4aa9fded3bb5ff3aac5f0200e3a769a5a05e0fdf6"
+    }
+   ]
+  },
+  {
+   "id": "en",
+   "version": "1",
+   "description": "English speech to text, punctuation included",
+   "file": "en-1.zip",
+   "size": 28974676,
+   "sha256": "7147fe0371c72a06cc23a97ea177ef7b9643650c7c60ce4df7fbabaf089c8d3a",
+   "files": [
+    {
+     "name": "LICENSE",
+     "size": 13344,
+     "sha256": "6148d7574a6554b7379b633cfd4c4fe5840c3f548d13bc83e00b52dc6fa00abd"
+    },
+    {
+     "name": "NOTICE.txt",
+     "size": 249,
+     "sha256": "9f6ed48c8a51883d7204e217ce010c091b9bedba29cca78c7d15e8cf4f68b3af"
+    },
+    {
+     "name": "decoder_model_merged.ort",
+     "size": 30412256,
+     "sha256": "cf524c4862d36e9e5ab032eddc73637efd822d70e868ac575cf1a46e1e4708a0"
+    },
+    {
+     "name": "encoder_model.ort",
+     "size": 13281600,
+     "sha256": "94e90a4654fc45cdfedb77c4c08e1739f48862998e58fada384b25118134f221"
+    },
+    {
+     "name": "tokens.txt",
+     "size": 549350,
+     "sha256": "2870d843e14c1e187bf1913a521562a63b53933814bd7f2145120468f494a049"
+    }
+   ]
+  }
+ ]
+}

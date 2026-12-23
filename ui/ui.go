@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"gioui.org/app"
@@ -32,6 +33,7 @@ import (
 
 	"aidevance-recorder/engine"
 	"aidevance-recorder/oggopus"
+	"aidevance-recorder/speech"
 )
 
 // Title of the window.
@@ -51,7 +53,12 @@ type Config struct {
 	Save          func(mic, computer bool) // the ticks changed
 	Open          func(path string) error  // a recording or the folder, in what the system opens it with
 	Recording     func(on bool)            // the computer is kept awake; an installer waits
-	View          func(event.Event)        // the window's handle came
+	Copy          func(string) error       // to the clipboard
+	Speech        Speech                   // speech to text; nil - not on this system
+	Lang          speech.Lang              // the text wanted after a recording
+	Langs         map[speech.Lang]bool     // the ticks of the languages; no entry - the person has not chosen
+	SaveText      func(lang speech.Lang, on map[speech.Lang]bool)
+	View          func(event.Event) // the window's handle came
 }
 
 var (
@@ -74,6 +81,7 @@ type file struct {
 	length     time.Duration
 	size       int64
 	when       time.Time
+	text       bool // turned into text
 }
 
 // UI - the one window.
@@ -88,23 +96,24 @@ type UI struct {
 	rec, pause widget.Clickable
 	folder     widget.Clickable
 	site       widget.Clickable
-	closeYes   widget.Clickable
-	closeNo    widget.Clickable
 	scrim      widget.Clickable
 	hide       widget.Clickable
 	list       widget.List
 	rows       map[string]*widget.Clickable
 	level      [2]float64
-	front      bool      // the window is the active one
-	left       time.Time // since when it is not
+	front      bool        // the window is the active one
+	calm       atomic.Bool // nothing moves in the window: it is drawn once a second, not ten times
+	left       time.Time   // since when it is not
 
-	mu     sync.Mutex
-	files  []file
-	note   string // what went wrong or was done
-	bad    bool
-	busy   bool // a stop or a pause is being made
-	asking bool // the window is being closed while recording (Л11)
-	leave  bool // it may close
+	mu    sync.Mutex
+	files []file
+	note  string // what went wrong or was done
+	bad   bool
+	busy  bool // a stop or a pause is being made
+	dlg   *dialog
+	leave bool // it may close
+
+	text textState
 }
 
 // New - Run shows it.
@@ -113,6 +122,7 @@ func New(c Config) *UI {
 	u.redraw, u.shut = u.w.Invalidate, func() { u.w.Perform(system.ActionClose) }
 	u.tick[0].Value, u.tick[1].Value = c.Mic, c.Computer
 	u.front = true
+	u.text = newTextState(c)
 	u.list.Axis = layout.Vertical
 	u.th.Shaper = shaper(c.Fonts)
 	u.th.Palette = material.Palette{Bg: colPage, Fg: colText, ContrastBg: colAccent, ContrastFg: colWhite}
@@ -139,15 +149,37 @@ func (u *UI) Raise() { u.w.Perform(system.ActionRaise) }
 // Close the window as the person would.
 func (u *UI) Close() { u.shut() }
 
-// MayClose - asked by the system's «close»: false - a recording is on, the window asks about it itself (Л11).
+// MayClose - asked by the system's «close»: false - a recording is on, or a text is being made, and the window asks about it
+// itself (Л11).
 func (u *UI) MayClose() bool {
 	on := u.c.Engine.Status().On
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	if u.leave || !on {
+	if u.leave || !on && len(u.text.jobs) == 0 {
 		return true
 	}
-	u.asking = true
+	d := &dialog{title: "Идёт запись", text: "Если закрыть программу, запись остановится и сохранится.",
+		still: func() bool { return u.c.Engine.Status().On }}
+	yes := "Остановить и закрыть"
+	if on {
+		d.add("Продолжить запись", colAccent, nil)
+	} else {
+		d.title, d.text, yes = "Идёт расшифровка", "Если закрыть программу, текст этой записи не будет закончен. Сама запись останется.", "Прервать и закрыть"
+		d.still = func() bool { u.mu.Lock(); defer u.mu.Unlock(); return len(u.text.jobs) > 0 }
+		d.add("Дождаться текста", colAccent, nil)
+	}
+	d.add(yes, colMuted, func() {
+		u.do(func() {
+			ok := !on || u.stop(false)
+			u.mu.Lock()
+			u.leave = ok // an error is to be read first
+			u.mu.Unlock()
+			if ok {
+				u.Close()
+			}
+		})
+	})
+	u.dlg = d
 	u.redraw()
 	return false
 }
@@ -162,13 +194,16 @@ func (u *UI) Run() {
 		defer t.Stop()
 		for i := 0; ; i++ {
 			if i%50 == 0 {
+				u.look()
 				u.scan()
 			}
 			select {
 			case <-done:
 				return
 			case <-t.C:
-				u.redraw()
+				if i%10 == 0 || !u.calm.Load() {
+					u.redraw()
+				}
 			}
 		}
 	}()
@@ -248,7 +283,8 @@ func (u *UI) do(what func()) {
 	}()
 }
 
-func (u *UI) stop() (ok bool) {
+// stop the recording; text - it is turned into text if a language is chosen.
+func (u *UI) stop(text bool) (ok bool) {
 	path, d, err := u.c.Engine.Stop()
 	u.c.Recording(false)
 	name := strings.TrimSuffix(filepath.Base(path), ".ogg")
@@ -256,6 +292,13 @@ func (u *UI) stop() (ok bool) {
 		u.say(true, fmt.Sprintf("Запись остановлена с ошибкой: %v. Записанное до ошибки осталось в файле «%s».", err, name))
 	} else {
 		u.say(false, fmt.Sprintf("Сохранено: %s, %s", name, Clock(d)))
+		u.mu.Lock()
+		l := u.text.lang
+		text = text && l != "" && u.canUse(l)
+		u.mu.Unlock()
+		if text {
+			u.toText(path, l, true)
+		}
 	}
 	u.scan()
 	return err == nil
@@ -265,9 +308,11 @@ func (u *UI) stop() (ok bool) {
 // much of a processor core on a microphone that is open.
 func (u *UI) listen(s engine.Status) {
 	if s.On {
+		u.calm.Store(false)
 		return
 	}
 	on := u.front || time.Since(u.left) < 5*time.Second
+	u.calm.Store(!on)
 	for k := range u.tick {
 		u.c.Engine.Listen(engine.Kind(k), on && u.tick[k].Value)
 	}
@@ -286,7 +331,7 @@ func (u *UI) update(gtx layout.Context, s engine.Status) {
 	u.listen(s)
 	for u.rec.Clicked(gtx) {
 		if s.On {
-			u.do(func() { u.stop() })
+			u.do(func() { u.stop(true) })
 		} else if u.tick[0].Value || u.tick[1].Value {
 			for k := range u.tick { // whatever the window is now
 				u.c.Engine.Listen(engine.Kind(k), u.tick[k].Value)
@@ -330,22 +375,28 @@ func (u *UI) update(gtx layout.Context, s engine.Status) {
 	for u.hide.Clicked(gtx) {
 		u.say(false, "")
 	}
-	for u.closeNo.Clicked(gtx) {
-		u.mu.Lock()
-		u.asking = false
-		u.mu.Unlock()
-	}
-	for u.closeYes.Clicked(gtx) {
-		u.do(func() {
-			ok := u.stop()
-			u.mu.Lock()
-			u.asking, u.leave = false, ok // an error is to be read first
-			u.mu.Unlock()
-			if ok {
-				u.Close()
+	u.mu.Lock()
+	d := u.dlg
+	u.mu.Unlock()
+	if d != nil {
+		gone := d.still != nil && !d.still()
+		for _, a := range d.buttons {
+			for a.b.Clicked(gtx) && !gone {
+				gone = true
+				if a.do != nil {
+					a.do()
+				}
 			}
-		})
+		}
+		if gone {
+			u.mu.Lock()
+			if u.dlg == d { // the answer may have asked another
+				u.dlg = nil
+			}
+			u.mu.Unlock()
+		}
 	}
+	u.updateText(gtx)
 }
 
 // scan the folder for the list of recordings (Л14).
@@ -359,7 +410,8 @@ func (u *UI) scan() {
 			continue
 		}
 		if st, err := e.Info(); err == nil {
-			fs = append(fs, file{name: strings.TrimSuffix(e.Name(), filepath.Ext(p)), path: p, size: st.Size(), when: st.ModTime()})
+			fs = append(fs, file{name: strings.TrimSuffix(e.Name(), filepath.Ext(p)), path: p, size: st.Size(), when: st.ModTime(),
+				text: textOf(p) != ""})
 		}
 	}
 	sort.Slice(fs, func(i, j int) bool { return fs[i].when.After(fs[j].when) })
@@ -426,22 +478,34 @@ func centre(w layout.Widget) layout.Widget {
 func (u *UI) frame(gtx layout.Context, s engine.Status) {
 	paint.Fill(gtx.Ops, colPage)
 	u.mu.Lock()
-	note, bad, busy, asking, files := u.note, u.bad, u.busy, u.asking && s.On, u.files
+	note, bad, busy, dlg, files := u.note, u.bad, u.busy, u.dlg, u.files
 	u.mu.Unlock()
 	if s.Err != nil {
 		note, bad = s.Err.Error()+". Остановите запись: записанное до ошибки останется в файле.", true
 	}
 	page := gtx
-	if asking {
+	if dlg != nil {
 		page = page.Disabled()
 	}
 	layout.UniformInset(16).Layout(page, func(gtx layout.Context) layout.Dimensions {
+		switch u.text.page {
+		case "models":
+			return u.modelsPage(gtx, s)
+		case "text":
+			return u.textPage(gtx, s)
+		}
 		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 			layout.Rigid(full(func(gtx layout.Context) layout.Dimensions { return u.head(gtx, s) })),
 			gap(12),
 			layout.Rigid(full(func(gtx layout.Context) layout.Dimensions { return u.source(gtx, engine.Mic, s) })),
 			gap(8),
 			layout.Rigid(full(func(gtx layout.Context) layout.Dimensions { return u.source(gtx, engine.Computer, s) })),
+			layout.Rigid(full(func(gtx layout.Context) layout.Dimensions {
+				if u.c.Speech == nil {
+					return layout.Dimensions{}
+				}
+				return layout.Inset{Top: 8}.Layout(gtx, full(u.textCard))
+			})),
 			gap(12),
 			layout.Rigid(full(func(gtx layout.Context) layout.Dimensions { return u.buttons(gtx, s, busy) })),
 			layout.Rigid(full(func(gtx layout.Context) layout.Dimensions { return u.said(gtx, note, bad) })),
@@ -462,8 +526,8 @@ func (u *UI) frame(gtx layout.Context, s engine.Status) {
 			})),
 		)
 	})
-	if asking {
-		u.question(gtx, busy)
+	if dlg != nil {
+		u.question(gtx, dlg)
 	}
 }
 
@@ -543,16 +607,19 @@ func (u *UI) source(gtx layout.Context, k engine.Kind, s engine.Status) layout.D
 				return cb.Layout(gtx)
 			}),
 			gap(6),
-			layout.Rigid(func(gtx layout.Context) layout.Dimensions { return meter(gtx, u.level[k]) }),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions { return meter(gtx, u.level[k], colOK) }),
 			gap(6),
-			layout.Rigid(u.label(said, 13, c, font.Normal)),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				if i.Device == "" {
-					return layout.Dimensions{}
-				}
-				l := material.Label(u.th, 12, i.Device)
-				l.Color, l.MaxLines = colMuted, 1
-				return l.Layout(gtx)
+				return layout.Flex{}.Layout(gtx,
+					layout.Rigid(u.label(said, 13, c, font.Normal)),
+					layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+						if i.Device == "" || gtx.Constraints.Max.X < gtx.Dp(60) {
+							return layout.Dimensions{}
+						}
+						l := material.Label(u.th, 13, "  ·  "+i.Device)
+						l.Color, l.MaxLines = colMuted, 1
+						return l.Layout(gtx)
+					}))
 			}),
 		)
 	})
@@ -566,12 +633,11 @@ func bar(peak float64) float64 {
 	return min(1, max(0, 1+math.Log10(peak)/3))
 }
 
-func meter(gtx layout.Context, v float64) layout.Dimensions {
+func meter(gtx layout.Context, v float64, c color.NRGBA) layout.Dimensions {
 	size := image.Pt(gtx.Constraints.Max.X, gtx.Dp(8))
 	r := size.Y / 2
 	defer clip.UniformRRect(image.Rectangle{Max: size}, r).Push(gtx.Ops).Pop()
 	paint.Fill(gtx.Ops, colBorder)
-	c := colOK
 	if v > 0.98 { // at the very top: the sound is cut
 		c = colRed
 	}
@@ -642,19 +708,22 @@ func (u *UI) recordings(gtx layout.Context, files []file) layout.Dimensions {
 			b = new(widget.Clickable)
 			u.rows[f.path] = b
 		}
-		return material.Clickable(gtx, b, func(gtx layout.Context) layout.Dimensions {
-			semantic.DescriptionOp("Прослушать " + f.name).Add(gtx.Ops)
-			return layout.UniformInset(8).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-					layout.Flexed(1, full(func(gtx layout.Context) layout.Dimensions {
-						l := material.Label(u.th, 14, f.name)
-						l.MaxLines = 1
-						return l.Layout(gtx)
-					})),
-					gap(8),
-					layout.Rigid(u.label(about(f), 13, colMuted, font.Normal)))
-			})
-		})
+		return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+			layout.Flexed(1, full(func(gtx layout.Context) layout.Dimensions {
+				return material.Clickable(gtx, b, func(gtx layout.Context) layout.Dimensions {
+					semantic.DescriptionOp("Прослушать " + f.name).Add(gtx.Ops)
+					return layout.UniformInset(8).Layout(gtx, full(func(gtx layout.Context) layout.Dimensions {
+						return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								l := material.Label(u.th, 14, f.name)
+								l.MaxLines = 1
+								return l.Layout(gtx)
+							}),
+							layout.Rigid(u.label(about(f), 12, colMuted, font.Normal)))
+					}))
+				})
+			})),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions { return u.rowEnd(gtx, f) }))
 	})
 }
 
@@ -669,28 +738,25 @@ func about(f file) string {
 	return Clock(f.length) + "  ·  " + size
 }
 
-// question over the window: it is being closed while recording (Л11).
-func (u *UI) question(gtx layout.Context, busy bool) {
+// question over the window, one at a time.
+func (u *UI) question(gtx layout.Context, d *dialog) {
 	u.scrim.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		paint.Fill(gtx.Ops, colScrim)
 		return layout.Dimensions{Size: gtx.Constraints.Max}
 	})
 	layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		gtx.Constraints.Min = image.Point{}
 		gtx.Constraints.Max.X = min(gtx.Constraints.Max.X-gtx.Dp(32), gtx.Dp(380))
 		return box(gtx, colCard, colBorder, 18, func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints.Min.X = gtx.Constraints.Max.X
-			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-				layout.Rigid(u.label("Идёт запись", 18, colText, font.SemiBold)),
-				gap(6),
-				layout.Rigid(u.label("Если закрыть программу, запись остановится и сохранится.", 14, colText, font.Normal)),
-				gap(16),
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return u.button(gtx, &u.closeNo, "Продолжить запись", colAccent, !busy)
-				}),
-				gap(8),
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return u.button(gtx, &u.closeYes, "Остановить и закрыть", colMuted, !busy)
+			in := []layout.FlexChild{layout.Rigid(u.label(d.title, 18, colText, font.SemiBold)), gap(6),
+				layout.Rigid(u.label(d.text, 14, colText, font.Normal)), gap(8)}
+			for _, a := range d.buttons {
+				in = append(in, gap(8), layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return u.button(gtx, &a.b, a.name, a.c, true)
 				}))
+			}
+			return layout.Flex{Axis: layout.Vertical}.Layout(gtx, in...)
 		})
 	})
 }

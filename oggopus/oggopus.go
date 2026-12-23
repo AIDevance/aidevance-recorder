@@ -3,6 +3,7 @@
 package oggopus
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/binary"
 	"errors"
@@ -204,4 +205,79 @@ func Packets(b []byte) (channels int, packets [][]byte) {
 		b = b[n:]
 	}
 	return
+}
+
+// Reader of the audio packets of a file, one page in memory at a time.
+type Reader struct {
+	r        *bufio.Reader
+	Channels int
+	PreSkip  int
+	queue    [][]byte
+	cur      []byte
+	heads    int
+}
+
+// NewReader reads the headers.
+func NewReader(r io.Reader) (*Reader, error) {
+	o := &Reader{r: bufio.NewReaderSize(r, 128<<10)}
+	for o.heads < 2 {
+		if err := o.page(); err != nil {
+			return nil, errors.New("это не запись Ogg Opus")
+		}
+	}
+	if o.Channels < 1 || o.Channels > 2 {
+		return nil, errors.New("в записи не один и не два канала")
+	}
+	return o, nil
+}
+
+// Next packet; io.EOF after the last whole page (a torn end of a file is not an error).
+func (o *Reader) Next() ([]byte, error) {
+	for len(o.queue) == 0 {
+		if err := o.page(); err != nil {
+			return nil, err
+		}
+	}
+	p := o.queue[0]
+	o.queue = o.queue[1:]
+	return p, nil
+}
+
+func (o *Reader) page() error {
+	head := make([]byte, 27, 27+255)
+	if _, err := io.ReadFull(o.r, head); err != nil {
+		return io.EOF
+	}
+	if string(head[:4]) != "OggS" {
+		return io.EOF
+	}
+	head = head[:27+int(head[26])]
+	if _, err := io.ReadFull(o.r, head[27:]); err != nil {
+		return io.EOF
+	}
+	for _, s := range head[27:] {
+		n := len(o.cur)
+		o.cur = append(o.cur, make([]byte, s)...)
+		if _, err := io.ReadFull(o.r, o.cur[n:]); err != nil {
+			return io.EOF
+		}
+		if s == 255 {
+			continue
+		}
+		p := o.cur
+		o.cur = nil
+		switch o.heads {
+		case 0:
+			if len(p) < 19 || string(p[:8]) != "OpusHead" {
+				return errors.New("not Opus")
+			}
+			o.Channels, o.PreSkip = int(p[9]), int(binary.LittleEndian.Uint16(p[10:]))
+			o.heads++
+		case 1:
+			o.heads++
+		default:
+			o.queue = append(o.queue, p)
+		}
+	}
+	return nil
 }
