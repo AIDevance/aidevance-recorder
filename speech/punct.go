@@ -2,13 +2,14 @@ package speech
 
 import (
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"aidevance-recorder/lang"
 )
 
 // maxTokens of the punctuation model.
@@ -42,7 +43,7 @@ func readPunct(dir string) (w wordpiece, labels []string, err error) {
 	for k, v := range conf.Labels {
 		i, err := strconv.Atoi(k)
 		if err != nil || i < 0 || i >= len(labels) {
-			return w, nil, errors.New("знаки препинания: непонятный список меток")
+			return w, nil, lang.E("punctuation: an unknown list of marks", "знаки препинания: непонятный список меток")
 		}
 		labels[i] = v
 	}
@@ -52,7 +53,7 @@ func readPunct(dir string) (w wordpiece, labels []string, err error) {
 	w.sep, ok[1] = w.vocab["[SEP]"]
 	w.unk, ok[2] = w.vocab["[UNK]"]
 	if ok != [3]bool{true, true, true} || len(labels) == 0 {
-		return w, nil, errors.New("знаки препинания: словарь не тот")
+		return w, nil, lang.E("punctuation: the wrong dictionary", "знаки препинания: словарь не тот")
 	}
 	return w, labels, nil
 }

@@ -43,7 +43,7 @@ func TestExplain(t *testing.T) {
 		err  error
 		via  *url.URL
 		want string
-	}{{refused, via, "(127.0.0.1:9), но он не отвечает"}, {barred, nil, "не пускает"}, {&net.DNSError{}, nil, "Нет интернета"}, {errors.New("?"), nil, "Нет связи"}} {
+	}{{refused, via, "(127.0.0.1:9), but it does not answer"}, {barred, nil, "does not let"}, {&net.DNSError{}, nil, "No internet"}, {errors.New("?"), nil, "No connection"}} {
 		e := explain(c.err, c.via)
 		if !strings.Contains(e.Error(), c.want) || !errors.Is(e, c.err) {
 			t.Errorf("%v: %v", c.err, e)

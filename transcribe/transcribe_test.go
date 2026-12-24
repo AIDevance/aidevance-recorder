@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"aidevance-recorder/lang"
 	"aidevance-recorder/oggopus"
 	"aidevance-recorder/opus"
 )
@@ -104,6 +105,11 @@ func TestTwoSources(t *testing.T) {
 	if last < 0.8 || last > 1 {
 		t.Errorf("progress ends at %v", last)
 	}
+	if s := x.String(); !strings.HasPrefix(s, "[0:00:01] Microphone: low.\n\n[0:00:07] Computer: high.") {
+		t.Error(s)
+	}
+	lang.Set("ru")
+	defer lang.Set("en")
 	if s := x.String(); !strings.HasPrefix(s, "[0:00:01] Микрофон: low.\n\n[0:00:07] Компьютер: high.") {
 		t.Error(s)
 	}
@@ -133,11 +139,11 @@ func TestHoles(t *testing.T) {
 	if err != nil || len(x.Holes) != 1 {
 		t.Fatalf("%+v, %v", x, err)
 	}
-	if s := strings.Split(x.String(), "\n\n"); len(s) != 4 || !strings.HasPrefix(s[1], "[0:00:07] Микрофон: (10 с звука без слов") {
+	if s := strings.Split(x.String(), "\n\n"); len(s) != 4 || !strings.HasPrefix(s[1], "[0:00:07] Microphone: (10 s of sound without words") {
 		t.Errorf("%q", s)
 	}
 	x, err = File(context.Background(), file(t, 30, [][2]float64{{1, 3}, {8, 18}}), deaf, 2, nil)
-	if s := x.String(); err != nil || !strings.HasPrefix(s, "low.\n\n[0:00:07] (10 с") {
+	if s := x.String(); err != nil || !strings.HasPrefix(s, "low.\n\n[0:00:07] (10 s") {
 		t.Errorf("a dictation: %q, %v", s, err)
 	}
 }

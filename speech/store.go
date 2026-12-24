@@ -21,6 +21,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"aidevance-recorder/lang"
 )
 
 // Release - where the packages are published.
@@ -111,7 +113,7 @@ func (s Store) Install(ctx context.Context, l Lang, progress func(done, all int6
 }
 
 // ErrBusy - a model that is being used now is not erased.
-var ErrBusy = errors.New("сейчас идёт расшифровка: дождитесь её конца")
+var ErrBusy = lang.E("a transcription is on: wait for its end", "сейчас идёт расшифровка: дождитесь её конца")
 
 // Erase a language from the disk, for every AIDevance program; the engine goes with the last language. ErrBusy - some
 // program uses it now.
@@ -270,7 +272,7 @@ func (s Store) download(ctx context.Context, p Package, to string, progress func
 	}
 	defer r.Body.Close()
 	if r.StatusCode != http.StatusOK {
-		return fmt.Errorf("GitHub, откуда скачивается модель, ответил ошибкой: %s", r.Status)
+		return lang.E("GitHub, where the model comes from, answered with an error: %s", "GitHub, откуда скачивается модель, ответил ошибкой: %s", r.Status)
 	}
 	f, err := os.Create(to)
 	if err != nil {
@@ -284,7 +286,7 @@ func (s Store) download(ctx context.Context, p Package, to string, progress func
 		k, err := r.Body.Read(buf)
 		n += int64(k)
 		if n > p.Size {
-			return errors.New("скачалось не то: файл больше, чем должен быть")
+			return lang.E("a wrong download: the file is bigger than it must be", "скачалось не то: файл больше, чем должен быть")
 		}
 		h.Write(buf[:k])
 		if _, err := f.Write(buf[:k]); err != nil {
@@ -297,11 +299,11 @@ func (s Store) download(ctx context.Context, p Package, to string, progress func
 			break
 		}
 		if err != nil {
-			return fmt.Errorf("связь прервалась, поставьте галочку снова: %w", err)
+			return lang.E("the connection broke, put the tick again: %v", "связь прервалась, поставьте галочку снова: %v", err)
 		}
 	}
 	if n != p.Size || hex.EncodeToString(h.Sum(nil)) != p.SHA256 {
-		return errors.New("скачалось не то: контрольная сумма не совпала")
+		return lang.E("a wrong download: the checksum differs", "скачалось не то: контрольная сумма не совпала")
 	}
 	return f.Close()
 }
@@ -318,12 +320,12 @@ func unpack(file, to string, files []File) error {
 		in[f.Name] = f
 	}
 	if len(in) != len(files) {
-		return errors.New("в пакете не те файлы")
+		return lang.E("the package has other files in it", "в пакете не те файлы")
 	}
 	for _, f := range files {
 		zf := in[f.Name]
 		if zf == nil || f.Name != filepath.Base(f.Name) || strings.ContainsAny(f.Name, `/\:`) {
-			return fmt.Errorf("в пакете нет файла %q", f.Name)
+			return lang.E("the package has no file %q", "в пакете нет файла %q", f.Name)
 		}
 		if err := one(zf, filepath.Join(to, f.Name), f); err != nil {
 			return err
@@ -349,7 +351,7 @@ func one(zf *zip.File, to string, f File) error {
 		return err
 	}
 	if n != f.Size || hex.EncodeToString(h.Sum(nil)) != f.SHA256 {
-		return fmt.Errorf("файл %s повреждён", f.Name)
+		return lang.E("the file %s is damaged", "файл %s повреждён", f.Name)
 	}
 	return w.Close()
 }
@@ -361,7 +363,7 @@ func ParseCatalog(b []byte) (Catalog, error) {
 		return c, err
 	}
 	if c.Schema != 1 {
-		return c, fmt.Errorf("каталог моделей нового вида (%d): обновите программу", c.Schema)
+		return c, lang.E("a models catalog of a new kind (%d): update the program", "каталог моделей нового вида (%d): обновите программу", c.Schema)
 	}
 	return c, nil
 }

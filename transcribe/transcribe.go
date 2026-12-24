@@ -4,7 +4,6 @@ package transcribe
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -14,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"aidevance-recorder/lang"
 	"aidevance-recorder/oggopus"
 	"aidevance-recorder/opus"
 	"aidevance-recorder/speech"
@@ -264,7 +264,7 @@ func (t Text) String() string {
 		if t.Dictation() && len(t.Lines) > 0 && h.Channel != t.Lines[0].Channel {
 			continue // music beside a dictation
 		}
-		all = append(all, entry{h.Start, h.Channel, fmt.Sprintf("(%d с звука без слов: шум, музыка или неразобранная речь)", int(h.Length.Seconds()))})
+		all = append(all, entry{h.Start, h.Channel, lang.F("(%d s of sound without words: noise, music or speech not made out)", "(%d с звука без слов: шум, музыка или неразобранная речь)", int(h.Length.Seconds()))})
 	}
 	sort.SliceStable(all, func(i, j int) bool { return all[i].at < all[j].at })
 	var out []string
@@ -274,7 +274,7 @@ func (t Text) String() string {
 	for _, e := range all {
 		s, who := int(e.at/time.Second), ""
 		if t.Channels == 2 {
-			who = []string{" Микрофон:", " Компьютер:"}[e.ch]
+			who = []string{lang.T(" Microphone:", " Микрофон:"), lang.T(" Computer:", " Компьютер:")}[e.ch]
 		}
 		out = append(out, fmt.Sprintf("[%d:%02d:%02d]%s %s", s/3600, s/60%60, s%60, who, e.words))
 	}
@@ -282,4 +282,4 @@ func (t Text) String() string {
 }
 
 // ErrNothing - no speech was found.
-var ErrNothing = errors.New("речи в записи не слышно")
+var ErrNothing = lang.E("no speech is heard in the recording", "речи в записи не слышно")

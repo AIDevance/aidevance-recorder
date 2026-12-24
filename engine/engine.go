@@ -3,14 +3,13 @@
 package engine
 
 import (
-	"errors"
-	"fmt"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"sync"
 	"time"
 
+	"aidevance-recorder/lang"
 	"aidevance-recorder/oggopus"
 	"aidevance-recorder/opus"
 )
@@ -169,15 +168,18 @@ func (e *Engine) Status() Status {
 
 func length(n int64) time.Duration { return time.Duration(float64(n) / Rate * float64(time.Second)) }
 
-// Name of a recording begun at t: as record.py named them, so that what is done with them after does not change (Л7).
-func Name(t time.Time) string { return t.Format("Встреча 2006-01-02 15-04-05.ogg") }
+// Name of a recording begun at t, in the language of the window. The Russian one is as record.py named them: what is done with
+// them after does not change (Л7).
+func Name(t time.Time) string {
+	return lang.T("Meeting", "Встреча") + t.Format(" 2006-01-02 15-04-05.ogg")
+}
 
 // Start a recording of the sources that are on into a new file of dir.
 func (e *Engine) Start(dir string, now time.Time) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.rec != nil {
-		return errors.New("запись уже идёт")
+		return lang.E("a recording is on already", "запись уже идёт")
 	}
 	r := &recording{stop: make(chan struct{}), done: make(chan struct{})}
 	for k := range kinds {
@@ -186,7 +188,7 @@ func (e *Engine) Start(dir string, now time.Time) error {
 		}
 	}
 	if len(r.use) == 0 {
-		return errors.New("не выбран ни один источник")
+		return lang.E("no source is ticked", "не выбран ни один источник")
 	}
 	bitrate := 32000
 	if len(r.use) == 2 {
@@ -201,7 +203,7 @@ func (e *Engine) Start(dir string, now time.Time) error {
 		return err
 	}
 	if r.enc, err = opus.NewEncoder(len(r.use), bitrate); err == nil {
-		what := map[int]string{1: "одна дорожка", 2: "слева микрофон, справа звук компьютера"}[len(r.use)]
+		what := map[int]string{1: lang.T("one track", "одна дорожка"), 2: lang.T("left - the microphone, right - the computer's sound", "слева микрофон, справа звук компьютера")}[len(r.use)]
 		r.ogg, err = oggopus.NewWriter(r.f, rand.Uint32(), len(r.use), r.enc.Lookahead(), "AIDevance Recorder",
 			"ENCODER=AIDevance Recorder", "DATE="+now.Format(time.RFC3339), "DESCRIPTION="+what)
 	}
@@ -288,7 +290,7 @@ func (e *Engine) step(r *recording) {
 
 func (r *recording) fail(err error) {
 	if r.err == nil {
-		r.err = fmt.Errorf("файл не пишется: %w", err)
+		r.err = lang.E("the file cannot be written: %v", "файл не пишется: %v", err)
 	}
 }
 

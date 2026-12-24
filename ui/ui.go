@@ -31,15 +31,13 @@ import (
 	"gioui.org/widget/material"
 
 	"aidevance-recorder/engine"
+	"aidevance-recorder/lang"
 	"aidevance-recorder/oggopus"
 	"aidevance-recorder/speech"
 )
 
 // Title of the window.
 const Title = "AIDevance Recorder"
-
-// Site - the program's page: what it does, new versions, the other programs of AIDevance.
-const Site = "https://aidevance.github.io/ru/recorder/"
 
 // Config - the engine and what the system does for the window.
 type Config struct {
@@ -56,14 +54,19 @@ type Config struct {
 	Mic, Computer bool                             // the ticks of the last time
 	Denied        error                            // the source error that means «Windows gives no access»
 	Fonts         [][]byte
-	Save          func(mic, computer bool) // the ticks changed
-	Open          func(path string) error  // a recording or the folder, in what the system opens it with
-	Recording     func(on bool)            // the computer is kept awake; an installer waits
-	Copy          func(string) error       // to the clipboard
-	Speech        Speech                   // speech to text; nil - not on this system
-	Lang          speech.Lang              // the text wanted after a recording
-	Langs         map[speech.Lang]bool     // the ticks of the languages; no entry - the person has not chosen
+	Save          func(mic, computer bool)              // the ticks changed
+	Open          func(path string) error               // a recording or the folder, in what the system opens it with
+	Recording     func(on bool)                         // the computer is kept awake; an installer waits
+	Copy          func(string) error                    // to the clipboard
+	CopyFile      func(path string) error               // a file, to be pasted into a chat; nil - not on this system
+	Share         func(title, words, path string) error // the system's share window: a file, or else the words
+	Recycle       func(paths ...string) error           // files into the Recycle Bin
+	SaveLang      func(string)                          // the language of the window: "en", "ru"
+	Speech        Speech                                // speech to text; nil - not on this system
+	Lang          speech.Lang                           // the text wanted after a recording
+	Langs         map[speech.Lang]bool                  // the ticks of the languages; no entry - the person has not chosen
 	SaveText      func(lang speech.Lang, on map[speech.Lang]bool)
+	Hidden        bool              // in the tray: there is no window until it is shown
 	View          func(event.Event) // the window's handle came
 	Updates       Updates           // new versions; nil - not in this program
 	SaveAuto      func(bool)
@@ -78,6 +81,8 @@ var (
 	colCard     = color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff}
 	colAccent   = color.NRGBA{R: 0x00, G: 0x5f, B: 0xb8, A: 0xff}
 	colBorder   = color.NRGBA{R: 0xe5, G: 0xe5, B: 0xe5, A: 0xff}
+	colLine     = color.NRGBA{R: 0xd9, G: 0xe1, B: 0xec, A: 0xff} // around a block of the panel
+	colEmpty    = color.NRGBA{R: 0xb3, G: 0xbd, B: 0xcb, A: 0xff} // a tick or a button of what is not on
 	colText     = color.NRGBA{R: 0x1a, G: 0x1a, B: 0x1a, A: 0xff}
 	colMuted    = color.NRGBA{R: 0x5b, G: 0x64, B: 0x72, A: 0xff}
 	colOK       = color.NRGBA{R: 0x1e, G: 0x8e, B: 0x3e, A: 0xff}
@@ -102,7 +107,9 @@ type UI struct {
 	w  *app.Window
 	th *material.Theme
 
-	redraw, shut func() // the window drawn anew, closed (tests have none)
+	redraw, shut func()        // the window drawn anew, closed (tests have none)
+	shown, gone  chan struct{} // the first time it is shown; closed for good before that
+	once         sync.Once
 
 	tick       [2]widget.Bool
 	rec, pause widget.Clickable
@@ -111,15 +118,17 @@ type UI struct {
 	scrim      widget.Clickable
 	hide       widget.Clickable
 	dots, away widget.Clickable
-	choices    []*choice
-	menu       bool // «⋮» is open
+	pop        *popup      // a menu that is open
+	pressed    image.Point // where a button of the mouse was pressed last; px
+	share, del widget.Clickable
+	tongue     [2]widget.Clickable // English, Russian
 	sound      sound
 	upd        widget.Clickable // «update», in the panel and in the settings
 	auto       widget.Bool
 	toUpdates  bool             // the settings open at their card
 	pick, back widget.Clickable // the folder: another one, the usual one
 	list       widget.List
-	rows       map[string]*widget.Clickable
+	rows       map[string]*row
 	level      [2]float64
 	front      atomic.Bool // the window is the active one
 	calm       atomic.Bool // nothing moves in the window: it is drawn once a second, not ten times
@@ -141,12 +150,15 @@ type UI struct {
 
 // New - Run shows it.
 func New(c Config) *UI {
-	u := &UI{c: c, w: new(app.Window), th: material.NewTheme(), rows: map[string]*widget.Clickable{}}
+	u := &UI{c: c, w: new(app.Window), th: material.NewTheme(), rows: map[string]*row{}, shown: make(chan struct{}), gone: make(chan struct{}, 1)}
+	if !c.Hidden {
+		u.Show()
+	}
 	u.redraw, u.shut = u.w.Invalidate, func() { u.w.Perform(system.ActionClose) }
 	u.tick[0].Value, u.tick[1].Value = c.Mic, c.Computer
-	u.front.Store(true)
+	u.front.Store(!c.Hidden)
 	u.text = newTextState(c)
-	u.choices, u.dir = u.newMenu(), c.Folder
+	u.dir = c.Folder
 	if c.Updates != nil {
 		u.auto.Value = c.Updates.Auto()
 	}
@@ -173,11 +185,32 @@ func shaper(fonts [][]byte) *text.Shaper {
 // Redraw - something outside the window has changed.
 func (u *UI) Redraw() { u.redraw() }
 
-// Raise the window over the others.
-func (u *UI) Raise() { u.w.Perform(system.ActionRaise) }
+// OnWindow runs f on the window's own thread and waits for it; not to be called from there.
+func (u *UI) OnWindow(f func()) { u.w.Run(f) }
+
+// Show the window for the first time.
+func (u *UI) Show() { u.once.Do(func() { close(u.shown) }) }
+
+func (u *UI) wasShown() bool {
+	select {
+	case <-u.shown:
+		return true
+	default:
+		return false
+	}
+}
 
 // Close the window as the person would.
-func (u *UI) Close() { u.shut() }
+func (u *UI) Close() {
+	if u.wasShown() {
+		u.shut()
+		return
+	}
+	select {
+	case u.gone <- struct{}{}:
+	default:
+	}
+}
 
 // Quit the program: at once, or after the question it has to ask.
 func (u *UI) Quit() {
@@ -200,6 +233,10 @@ func (u *UI) Leaving() bool {
 
 // do in the next frame: the widgets belong to its goroutine.
 func (u *UI) later(f func()) {
+	if !u.wasShown() { // no window, no frames
+		f()
+		return
+	}
 	u.mu.Lock()
 	u.asked = append(u.asked, f)
 	u.mu.Unlock()
@@ -222,15 +259,15 @@ func (u *UI) MayClose() bool {
 	if u.leave || !on && len(u.text.jobs) == 0 {
 		return true
 	}
-	d := &dialog{title: "Идёт запись", text: "Если закрыть программу, запись остановится и сохранится.",
+	d := &dialog{title: T("A recording is on", "Идёт запись"), text: T("If you close the program, the recording stops and is saved.", "Если закрыть программу, запись остановится и сохранится."),
 		still: func() bool { return u.c.Engine.Status().On }}
-	yes := "Остановить и закрыть"
+	yes := T("Stop and close", "Остановить и закрыть")
 	if on {
-		d.add("Продолжить запись", colAccent, nil)
+		d.add(T("Keep recording", "Продолжить запись"), colAccent, nil)
 	} else {
-		d.title, d.text, yes = "Идёт расшифровка", "Если закрыть программу, текст этой записи не будет закончен. Сама запись останется.", "Прервать и закрыть"
+		d.title, d.text, yes = T("A text is being made", "Идёт расшифровка"), T("If you close the program, the text of this recording will not be finished. The recording itself stays.", "Если закрыть программу, текст этой записи не будет закончен. Сама запись останется."), T("Interrupt and close", "Прервать и закрыть")
 		d.still = func() bool { u.mu.Lock(); defer u.mu.Unlock(); return len(u.text.jobs) > 0 }
-		d.add("Дождаться текста", colAccent, nil)
+		d.add(T("Wait for the text", "Дождаться текста"), colAccent, nil)
 	}
 	d.add(yes, colMuted, func() {
 		u.do(func() {
@@ -250,6 +287,11 @@ func (u *UI) MayClose() bool {
 
 // Run the window until it is closed.
 func (u *UI) Run() {
+	select {
+	case <-u.shown:
+	case <-u.gone:
+		return
+	}
 	u.w.Option(app.Title(u.windowTitle(engine.Status{})), app.Size(unit.Dp(1060), unit.Dp(680)), app.MinSize(unit.Dp(760), unit.Dp(540)))
 	done := make(chan struct{})
 	defer close(done)
@@ -309,9 +351,9 @@ func (u *UI) windowTitle(s engine.Status) string {
 	name := strings.TrimSpace(Title + " " + u.c.Version)
 	switch {
 	case s.Err != nil:
-		return "Ошибка записи — " + name
+		return T("Recording error — ", "Ошибка записи — ") + name
 	case s.Paused:
-		return "Пауза " + Clock(s.Length) + " — " + name
+		return T("Paused ", "Пауза ") + Clock(s.Length) + " — " + name
 	case s.On:
 		return "● " + Clock(s.Length) + " — " + name
 	}
@@ -358,9 +400,9 @@ func (u *UI) stop(text bool) (ok bool) {
 	}
 	name := strings.TrimSuffix(filepath.Base(path), ".ogg")
 	if err != nil {
-		u.say(true, fmt.Sprintf("Запись остановлена с ошибкой: %v. Записанное до ошибки осталось в файле «%s».", err, name))
+		u.say(true, F("The recording stopped with an error: %v. What was recorded before it is in the file “%s”.", "Запись остановлена с ошибкой: %v. Записанное до ошибки осталось в файле «%s».", err, name))
 	} else {
-		u.say(false, fmt.Sprintf("Сохранено: %s, %s", name, Clock(d)))
+		u.say(false, F("Saved: %s, %s", "Сохранено: %s, %s", name, Clock(d)))
 		u.mu.Lock()
 		l := u.text.lang
 		text = text && l != "" && u.canUse(l)
@@ -418,7 +460,7 @@ func (u *UI) update(gtx layout.Context, s engine.Status) {
 			}
 			u.do(func() {
 				if err := u.c.Engine.Start(u.where(), time.Now()); err != nil {
-					u.say(true, "Запись не началась: "+err.Error())
+					u.say(true, T("The recording did not start: ", "Запись не началась: ")+err.Error())
 					return
 				}
 				u.c.Recording(true)
@@ -447,26 +489,15 @@ func (u *UI) update(gtx layout.Context, s engine.Status) {
 		u.c.Updates.SetAuto(u.auto.Value)
 		u.c.SaveAuto(u.auto.Value)
 	}
-	for u.dots.Clicked(gtx) {
-		u.menu = !u.menu
-	}
-	for u.away.Clicked(gtx) {
-		u.menu = false
-	}
-	for _, c := range u.choices {
-		for c.b.Clicked(gtx) {
-			u.menu = false
-			c.do()
+	u.updateMenus(gtx)
+	for i, l := range []string{"en", "ru"} {
+		for u.tongue[i].Clicked(gtx) {
+			u.setLang(l)
 		}
 	}
 	for u.site.Clicked(gtx) {
-		if err := u.c.Open(Site); err != nil {
-			u.say(true, "Сайт не открылся: "+err.Error())
-		}
-	}
-	for path, b := range u.rows {
-		for b.Clicked(gtx) {
-			u.choose(path)
+		if err := u.c.Open(Site()); err != nil {
+			u.say(true, T("The website did not open: ", "Сайт не открылся: ")+err.Error())
 		}
 	}
 	for u.hide.Clicked(gtx) {
@@ -595,7 +626,7 @@ func (u *UI) frame(gtx layout.Context, s engine.Status) {
 	note, bad, busy, dlg, files := u.note, u.bad, u.busy, u.dlg, u.files
 	u.mu.Unlock()
 	if s.Err != nil {
-		note, bad = s.Err.Error()+". Остановите запись: записанное до ошибки останется в файле.", true
+		note, bad = s.Err.Error()+T(". Stop the recording: what was recorded before the error stays in the file.", ". Остановите запись: записанное до ошибки останется в файле."), true
 	}
 	page := gtx
 	if dlg != nil {
@@ -618,12 +649,13 @@ func (u *UI) frame(gtx layout.Context, s engine.Status) {
 			}
 			return u.meeting(gtx)
 		}))
-	if u.menu && dlg == nil {
-		u.menuOver(gtx)
+	if u.pop != nil && dlg == nil {
+		u.menuOver(gtx, u.pop)
 	}
 	if dlg != nil {
 		u.question(gtx, dlg)
 	}
+	u.mouseOver(gtx)
 }
 
 // words about a source (Л5): what and in which colour.
@@ -631,25 +663,25 @@ func (u *UI) words(k engine.Kind, i engine.Info) (string, color.NRGBA) {
 	mic := k == engine.Mic
 	switch {
 	case !i.On:
-		return "Не записывается", colMuted
+		return T("Not recorded", "Не записывается"), colMuted
 	case i.Err != nil && u.c.Denied != nil && i.Err == u.c.Denied && mic:
-		return "Нет доступа. Включите: Параметры Windows → Конфиденциальность → Микрофон", colRed
+		return T("No access. Turn it on: Windows Settings → Privacy → Microphone", "Нет доступа. Включите: Параметры Windows → Конфиденциальность → Микрофон"), colRed
 	case i.Err != nil && mic:
-		return "Микрофон: " + i.Err.Error(), colRed
+		return T("Microphone: ", "Микрофон: ") + i.Err.Error(), colRed
 	case i.Err != nil:
-		return "Звук компьютера: " + i.Err.Error(), colRed
+		return T("Computer sound: ", "Звук компьютера: ") + i.Err.Error(), colRed
 	case i.Muted && mic:
-		return "Микрофон выключен в Windows", colRed
+		return T("The microphone is muted in Windows", "Микрофон выключен в Windows"), colRed
 	case mic && i.Dead > 5*time.Second:
-		return "Микрофон не даёт звука. Проверьте, что он включён", colWarn
+		return T("The microphone gives no sound. Check that it is on", "Микрофон не даёт звука. Проверьте, что он включён"), colWarn
 	case mic && i.Silent > 3*time.Second:
-		return "Тихо. Скажите что-нибудь: полоска должна сдвинуться", colMuted
+		return T("Quiet. Say something: the bar should move", "Тихо. Скажите что-нибудь: полоска должна сдвинуться"), colMuted
 	case !mic && (!i.Heard || i.Silent > 3*time.Second):
-		return "Сейчас компьютер ничего не играет", colMuted
+		return T("The computer is playing nothing now", "Сейчас компьютер ничего не играет"), colMuted
 	case !i.Heard:
-		return "Подключаюсь…", colMuted
+		return T("Connecting…", "Подключаюсь…"), colMuted
 	}
-	return "Звук есть", colOK
+	return T("There is sound", "Звук есть"), colOK
 }
 
 // bar - a peak as the length of the bar: -60 dB … 0 dB.
@@ -684,18 +716,21 @@ func (u *UI) said(gtx layout.Context, note string, bad bool) layout.Dimensions {
 		return box(gtx, ground, ground, 8, func(gtx layout.Context) layout.Dimensions {
 			return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 				layout.Flexed(1, full(u.label(note, 14, c, font.Normal))),
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions { return u.flat(gtx, &u.hide, "Скрыть") }))
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions { return u.flat(gtx, &u.hide, T("Hide", "Скрыть")) }))
 		})
 	})
 }
 
 func about(f file) string {
 	if f.length == 0 {
-		return "пусто"
+		return T("empty", "пусто")
 	}
-	size := fmt.Sprintf("%d КБ", (f.size+999)/1000)
+	size := F("%d KB", "%d КБ", (f.size+999)/1000)
 	if f.size >= 1e6 {
-		size = strings.Replace(fmt.Sprintf("%.1f МБ", float64(f.size)/1e6), ".", ",", 1)
+		size = F("%.1f MB", "%.1f МБ", float64(f.size)/1e6)
+		if lang.Now() == "ru" {
+			size = strings.Replace(size, ".", ",", 1)
+		}
 	}
 	return Clock(f.length) + "  ·  " + size
 }
@@ -715,7 +750,13 @@ func (u *UI) question(gtx layout.Context, d *dialog) {
 				layout.Rigid(u.label(d.text, 14, colText, font.Normal)), gap(8)}
 			for _, a := range d.buttons {
 				in = append(in, gap(8), layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return u.button(gtx, &a.b, a.name, a.c, true)
+					ink := a.c
+					if ink == colMuted {
+						ink = colText
+					} else if !a.line {
+						return u.button(gtx, &a.b, a.name, a.c, true)
+					}
+					return u.plain(gtx, &a.b, a.name, 15, image.Pt(gtx.Constraints.Max.X, gtx.Dp(40)), ink, false)
 				}))
 			}
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx, in...)

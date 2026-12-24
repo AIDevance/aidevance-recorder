@@ -9,23 +9,22 @@ package wasapi
 import "C"
 
 import (
-	"errors"
-	"fmt"
 	"runtime"
 	"syscall"
 	"time"
 	"unsafe"
 
 	"aidevance-recorder/engine"
+	"aidevance-recorder/lang"
 )
 
 // Clock - the clock of the blocks: QueryPerformanceCounter.
 func Clock() time.Duration { return time.Duration(C.cap_now()) * 100 }
 
 var (
-	ErrNoDevice = errors.New("устройство не найдено")
-	ErrDenied   = errors.New("Windows не даёт доступ")
-	ErrBusy     = errors.New("устройство занято другой программой")
+	ErrNoDevice = lang.E("no device found", "устройство не найдено")
+	ErrDenied   = lang.E("Windows gives no access", "Windows не даёт доступ")
+	ErrBusy     = lang.E("another program holds the device", "устройство занято другой программой")
 )
 
 func reason(hr C.long) error {
@@ -37,7 +36,7 @@ func reason(hr C.long) error {
 	case 0x8889000A: // AUDCLNT_E_DEVICE_IN_USE
 		return ErrBusy
 	}
-	return fmt.Errorf("устройство не открылось (0x%08x)", uint32(hr))
+	return lang.E("the device did not open (0x%08x)", "устройство не открылось (0x%08x)", uint32(hr))
 }
 
 type source struct{ loopback C.int }

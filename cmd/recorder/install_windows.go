@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -14,6 +13,7 @@ import (
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 
+	"aidevance-recorder/lang"
 	"aidevance-recorder/ui"
 )
 
@@ -61,7 +61,7 @@ func (in *installer) fail(text string) {
 // quiet - the running program is closed; never while it records (Л16).
 func (in *installer) quiet() error {
 	if exists(in.dir, "recording") {
-		return errors.New("сейчас идёт запись. Остановите её и запустите ещё раз")
+		return lang.E("a recording is on. Stop it and start this again", "сейчас идёт запись. Остановите её и запустите ещё раз")
 	}
 	signal(in.dir, "quit")
 	for range 100 {
@@ -70,43 +70,37 @@ func (in *installer) quiet() error {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	return errors.New("программа открыта. Закройте её и запустите ещё раз")
+	return lang.E("the program is open. Close it and start this again", "программа открыта. Закройте её и запустите ещё раз")
 }
 
 func (in *installer) install() {
 	have, _ := os.ReadFile(filepath.Join(in.app, "version.txt"))
-	text := "Установить " + ui.Title + " " + version + "?"
+	text := lang.T("Install ", "Установить ") + ui.Title + " " + version + "?"
 	if len(have) > 0 {
-		text += "\n\nСейчас установлена версия " + string(have) + "."
+		text += lang.T("\n\nThe version installed now is ", "\n\nСейчас установлена версия ") + string(have) + "."
 	}
-	if !in.box(text+"\n\nЗаписи останутся на месте.", windows.MB_YESNO|windows.MB_ICONQUESTION) {
+	if !in.box(text+lang.T("\n\nThe recordings stay where they are.", "\n\nЗаписи останутся на месте."), windows.MB_YESNO|windows.MB_ICONQUESTION) {
 		return
 	}
 	if err := in.quiet(); err != nil {
-		in.fail("Не установлено: " + err.Error() + ".")
+		in.fail(lang.T("Not installed: ", "Не установлено: ") + err.Error() + ".")
 	}
 	if err := in.put(); err != nil {
 		if _, e := os.Stat(in.exe); e == nil && in.yes { // an update: the version that was goes on
 			_ = in.start()
 		}
-		in.fail("Не установлено: " + err.Error())
+		in.fail(lang.T("Not installed: ", "Не установлено: ") + err.Error())
 	}
 	if err := in.entries(); err != nil {
-		in.box("Программа установлена, но ярлыки не созданы: "+err.Error()+"\n\nОна здесь: "+in.exe,
+		in.box(lang.T("The program is installed, but its shortcuts are not made: ", "Программа установлена, но ярлыки не созданы: ")+err.Error()+lang.T("\n\nIt is here: ", "\n\nОна здесь: ")+in.exe,
 			windows.MB_OK|windows.MB_ICONWARNING)
 	}
 	if err := in.start(); err != nil {
-		in.fail("Программа установлена, но не запустилась: " + err.Error())
+		in.fail(lang.T("The program is installed, but it did not start: ", "Программа установлена, но не запустилась: ") + err.Error())
 	}
 }
 
-// start the program. In the tray: Windows is told to hide its first window - the window library shows it before the program
-// can say a word.
-func (in *installer) start() error {
-	c := exec.Command(in.exe, in.args()...)
-	c.SysProcAttr = &syscall.SysProcAttr{HideWindow: in.hidden}
-	return c.Start()
-}
+func (in *installer) start() error { return exec.Command(in.exe, in.args()...).Start() }
 
 // args of the program that is started after it.
 func (in *installer) args() (a []string) {
@@ -134,7 +128,7 @@ func (in *installer) put() error {
 	}
 	if got, err := os.ReadFile(tmp); err != nil || !bytes.Equal(got, b) {
 		_ = os.Remove(tmp)
-		return errors.New("копия файла отличается")
+		return lang.E("the copy of the file differs", "копия файла отличается")
 	}
 	for i := 0; ; i++ { // Windows lets go of the file a moment after the program ends
 		if err = os.Rename(tmp, in.exe); err == nil {
@@ -163,7 +157,7 @@ func (in *installer) entries() error {
 	script := "$ErrorActionPreference='Stop';$w=New-Object -ComObject WScript.Shell;"
 	for _, l := range in.links {
 		script += "$s=$w.CreateShortcut(" + q(l) + ");$s.TargetPath=" + q(in.exe) + ";$s.WorkingDirectory=" + q(in.app) +
-			";$s.IconLocation=" + q(in.exe+",0") + ";$s.Description='Запись звука встреч и вебинаров';$s.Save();"
+			";$s.IconLocation=" + q(in.exe+",0") + ";$s.Description=" + q(lang.T("Records the sound of meetings and webinars", "Запись звука встреч и вебинаров")) + ";$s.Save();"
 	}
 	if out, err := hidden("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script).CombinedOutput(); err != nil {
 		return fmt.Errorf("%w: %s", err, out)
@@ -186,13 +180,13 @@ func (in *installer) entries() error {
 
 func (in *installer) uninstall() {
 	if !in.installed() {
-		in.fail("Удаление запускается из установленной программы.")
+		in.fail(lang.T("The removal is started from the installed program.", "Удаление запускается из установленной программы."))
 	}
-	if !in.box("Удалить "+ui.Title+"?\n\nЗаписи останутся на месте.", windows.MB_YESNO|windows.MB_ICONQUESTION) {
+	if !in.box(lang.T("Remove ", "Удалить ")+ui.Title+lang.T("?\n\nThe recordings stay where they are.", "?\n\nЗаписи останутся на месте."), windows.MB_YESNO|windows.MB_ICONQUESTION) {
 		return
 	}
 	if err := in.quiet(); err != nil {
-		in.fail("Не удалено: " + err.Error() + ".")
+		in.fail(lang.T("Not removed: ", "Не удалено: ") + err.Error() + ".")
 	}
 	if in.real {
 		for _, l := range in.links {

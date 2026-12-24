@@ -9,7 +9,6 @@ import "C"
 
 import (
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,6 +18,8 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"aidevance-recorder/lang"
 )
 
 // SampleRate of the sound the models hear: mono, 16 kHz.
@@ -42,7 +43,7 @@ func load(dir string) (*C.sp_dlls, error) {
 	var e [300]C.char
 	d := C.sp_load((*C.wchar_t)(unsafe.Pointer(w)), &e[0], C.int(len(e)))
 	if d == nil {
-		return nil, fmt.Errorf("движок расшифровки не загрузился: %s", C.GoString(&e[0]))
+		return nil, lang.E("the transcription engine did not load: %s", "движок расшифровки не загрузился: %s", C.GoString(&e[0]))
 	}
 	dlls = d
 	return d, nil
@@ -57,12 +58,12 @@ type Recognizer struct {
 	held  []windows.Handle // its files are in use: no program erases them meanwhile
 }
 
-// Open the model of lang from the store; both it and the engine must be there (Installed).
-func Open(s Store, lang Lang) (*Recognizer, error) {
+// Open the model of a language from the store; both it and the engine must be there (Installed).
+func Open(s Store, l Lang) (*Recognizer, error) {
 	engine, ok := s.Ready(s.pack(Engine))
-	dir, ok2 := s.Ready(s.pack(string(lang)))
+	dir, ok2 := s.Ready(s.pack(string(l)))
 	if !ok || !ok2 {
-		return nil, errors.New("расшифровка на этом языке не скачана")
+		return nil, lang.E("the model of this language is not downloaded", "расшифровка на этом языке не скачана")
 	}
 	d, err := load(engine)
 	if err != nil {
@@ -71,10 +72,10 @@ func Open(s Store, lang Lang) (*Recognizer, error) {
 	name := C.CString(narrow(dir))
 	defer C.free(unsafe.Pointer(name))
 	ru := C.int(0)
-	if lang == Russian {
+	if l == Russian {
 		ru = 1
 	}
-	r := &Recognizer{Lang: lang}
+	r := &Recognizer{Lang: l}
 	for _, f := range []string{engine, dir} {
 		h, err := hold(filepath.Join(f, "pack.json"))
 		if err != nil {
@@ -85,9 +86,9 @@ func Open(s Store, lang Lang) (*Recognizer, error) {
 	}
 	if r.r = C.sp_open(d, name, ru); r.r == nil {
 		r.Close()
-		return nil, errors.New("модель расшифровки не открылась")
+		return nil, lang.E("the speech model did not open", "модель расшифровки не открылась")
 	}
-	if lang == Russian {
+	if l == Russian {
 		if r.punct, err = openPunct(d, dir); err != nil {
 			r.Close()
 			return nil, err
@@ -133,7 +134,7 @@ func (r *Recognizer) one(pcm []float32) (string, error) {
 	}
 	t := C.sp_recognize(r.r, (*C.float)(unsafe.Pointer(&pcm[0])), C.int(len(pcm)))
 	if t == nil {
-		return "", errors.New("звук не распознаётся")
+		return "", lang.E("the sound cannot be recognized", "звук не распознаётся")
 	}
 	defer C.free(unsafe.Pointer(t))
 	return C.GoString(t), nil
@@ -200,7 +201,7 @@ func openPunct(d *C.sp_dlls, dir string) (*punctuator, error) {
 	var e [300]C.char
 	p := C.sp_punct_open(d, (*C.wchar_t)(unsafe.Pointer(m)), &e[0], C.int(len(e)))
 	if p == nil {
-		return nil, fmt.Errorf("знаки препинания: %s", C.GoString(&e[0]))
+		return nil, lang.E("punctuation: %s", "знаки препинания: %s", C.GoString(&e[0]))
 	}
 	return &punctuator{p: p, words: w, label: label}, nil
 }
@@ -211,7 +212,7 @@ func (p *punctuator) run(text string) (string, error) {
 		return "", nil
 	}
 	if len(ids) > maxTokens {
-		return "", errors.New("знаки препинания: слишком длинный кусок")
+		return "", lang.E("punctuation: too long a piece", "знаки препинания: слишком длинный кусок")
 	}
 	out := make([]int32, len(ids))
 	var e [300]C.char
@@ -220,7 +221,7 @@ func (p *punctuator) run(text string) (string, error) {
 		(*C.int32_t)(unsafe.Pointer(&out[0])), &e[0], C.int(len(e)))
 	p.mu.Unlock()
 	if bad != 0 {
-		return "", fmt.Errorf("знаки препинания: %s", C.GoString(&e[0]))
+		return "", lang.E("punctuation: %s", "знаки препинания: %s", C.GoString(&e[0]))
 	}
 	labels := make([]string, len(words))
 	for i, f := range first {
@@ -253,7 +254,7 @@ func lock(id string) (func(), error) {
 		defer close(done)
 		r, err := windows.WaitForSingleObject(h, uint32((30 * time.Minute).Milliseconds()))
 		if err != nil || r != windows.WAIT_OBJECT_0 && r != windows.WAIT_ABANDONED {
-			got <- errors.New("другая программа слишком долго занята этой моделью")
+			got <- lang.E("another program has been busy with this model for too long", "другая программа слишком долго занята этой моделью")
 			return
 		}
 		got <- nil

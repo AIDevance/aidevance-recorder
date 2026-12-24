@@ -1,2 +1,2 @@
-ru: Окно в два столбца, значок у часов, выбор папки, автообновление; голос в текст включается заметной кнопкой, версия видна в заголовке и в значке.
-en: A two-pane window, a tray icon, a folder of your choice, automatic updates; speech to text has a button of its own, the version is in the title and the tray.
+ru: Язык расшифровки виден и выбирается слева и у каждой записи. Записью и текстом можно поделиться, запись можно удалить (в корзину, после вопроса): кнопками или правой кнопкой мыши. Окно на английском или русском. Проверка обновлений есть и в меню значка у часов.
+en: The language of a text is seen and chosen in the panel and over every recording. Share a recording or its text, delete a recording (to the Recycle Bin, after a question): by buttons or the right mouse button. The window is in English or Russian. The check for updates is in the tray menu too.

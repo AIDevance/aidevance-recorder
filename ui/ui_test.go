@@ -20,6 +20,7 @@ import (
 	"gioui.org/unit"
 
 	"aidevance-recorder/engine"
+	"aidevance-recorder/lang"
 	"aidevance-recorder/speech"
 	"aidevance-recorder/update"
 )
@@ -51,6 +52,12 @@ func (f fake) Run(stop <-chan struct{}, got func(engine.Block), state func(engin
 	}
 }
 
+// The tests press what the Russian window says; the English one has its own, in lang_test.go.
+func TestMain(m *testing.M) {
+	lang.Set("ru")
+	os.Exit(m.Run())
+}
+
 // rig - the window without a window: its frames are laid out, its buttons are pressed where they are drawn.
 const rigW, rigH = 1000, 660 // dp
 
@@ -69,6 +76,10 @@ type rig struct {
 	tape   tape
 	dir    string // kept
 	pick   string // what the person picks in the system's window
+	binned []string
+	shared [3]string // title, words, file
+	pasted string    // a file copied for a chat
+	window string    // the language kept
 	t      *testing.T
 	u      *UI
 	r      input.Router
@@ -83,12 +94,49 @@ type rig struct {
 	copied string
 }
 
+// tempDir - a folder of the test's own. T.TempDir's one is removed at the first try only, and a new file may still be held for
+// a moment: by an antivirus, or by the window that has just read it.
+func tempDir(t *testing.T) string {
+	t.Helper()
+	d, err := os.MkdirTemp("", "recorder-ui-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		err := os.RemoveAll(d)
+		for i := 0; err != nil && i < 100; i++ {
+			time.Sleep(50 * time.Millisecond)
+			err = os.RemoveAll(d)
+		}
+		if err != nil {
+			t.Error("somebody holds the folder: ", err)
+		}
+	})
+	return d
+}
+
 func newRig(t *testing.T, mic, pc fake, tm, tc bool) *rig {
 	r := &rig{t: t, dp: 1}
-	r.u = New(Config{Engine: engine.New(clock, mic, pc), Folder: filepath.Join(t.TempDir(), "Записи"), Mic: tm, Computer: tc,
+	r.u = New(Config{Engine: engine.New(clock, mic, pc), Folder: filepath.Join(tempDir(t), "Записи"), Mic: tm, Computer: tc,
 		Save: func(a, b bool) { r.saved = [2]bool{a, b} }, Open: func(p string) error { r.opened = append(r.opened, p); return nil },
-		Recording: func(on bool) { r.on = on }, Player: &r.tape, Usual: filepath.Join(t.TempDir(), "Обычная"),
-		SaveFolder: func(d string) { r.dir = d }, PickFolder: func(string) (string, error) { return r.pick, nil }})
+		Recording: func(on bool) { r.on = on }, Player: &r.tape, Usual: filepath.Join(tempDir(t), "Обычная"),
+		SaveFolder: func(d string) { r.dir = d }, PickFolder: func(string) (string, error) { return r.pick, nil },
+		Share:    func(title, words, path string) error { r.shared = [3]string{title, words, path}; return nil },
+		CopyFile: func(p string) error { r.pasted = p; return nil }, SaveLang: func(l string) { r.window = l },
+		Recycle: func(ps ...string) error {
+			for _, p := range ps {
+				err := os.Remove(p)
+				for i := 0; err != nil && i < 50; i++ { // an antivirus looks into a new file
+					time.Sleep(50 * time.Millisecond)
+					err = os.Remove(p)
+				}
+				if err != nil {
+					return err
+				}
+			}
+			r.binned = append(r.binned, ps...)
+			return nil
+		}})
 	r.u.redraw, r.u.shut = func() {}, func() { r.shut = true }
 	t.Cleanup(func() { r.u.c.Engine.Stop() })
 	return r
@@ -118,14 +166,31 @@ func (r *rig) at(words string) (f32.Point, bool) {
 	return f32.Point{}, false
 }
 
-func (r *rig) press(words string) {
+func (r *rig) press(words string) { r.t.Helper(); r.click(words, pointer.ButtonPrimary) }
+
+// answer the question in the window with its n-th button: the same words may stand in the panel.
+func (r *rig) answer(n int, name string) {
+	r.t.Helper()
+	r.see(name)
+	r.u.mu.Lock()
+	b := r.u.dlg.buttons[n]
+	r.u.mu.Unlock()
+	if b.name != name {
+		r.t.Fatalf("the answer is «%s», not «%s»", b.name, name)
+	}
+	b.b.Click()
+	r.frame()
+	r.frame()
+}
+
+func (r *rig) click(words string, button pointer.Buttons) {
 	r.t.Helper()
 	p, ok := r.at(words)
 	if !ok {
 		r.t.Fatalf("«%s» is not in the window", words)
 	}
 	for _, k := range []pointer.Kind{pointer.Press, pointer.Release} {
-		r.r.Queue(pointer.Event{Kind: k, Source: pointer.Mouse, Buttons: pointer.ButtonPrimary, Position: p})
+		r.r.Queue(pointer.Event{Kind: k, Source: pointer.Mouse, Buttons: button, Position: p})
 	}
 	r.frame()
 	r.frame()
@@ -140,7 +205,9 @@ func (r *rig) until(what string, ok func() bool) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	r.t.Fatalf("never: %s", what)
+	r.u.mu.Lock()
+	defer r.u.mu.Unlock()
+	r.t.Fatalf("never: %s; said %q, busy %v, a question %v", what, r.u.note, r.u.busy, r.u.dlg != nil)
 }
 
 func (r *rig) status() engine.Status { return r.u.c.Engine.Status() }
@@ -190,7 +257,7 @@ func TestRecordByButtons(t *testing.T) {
 	}
 	r.press("Меню")
 	r.press("Сайт AIDevance")
-	if len(r.opened) != 2 || r.opened[1] != Site {
+	if len(r.opened) != 2 || r.opened[1] != Site() {
 		t.Errorf("the site: %q", r.opened)
 	}
 }
@@ -305,7 +372,7 @@ func TestPicture(t *testing.T) {
 		}
 	}
 	r.u.th.Shaper = shaper(r.u.c.Fonts)
-	r.u.c.Version = "0.3.1"
+	r.u.c.Version = "0.3.2"
 	w, err := headless.NewWindow(rigW*2, rigH*2)
 	if err != nil {
 		t.Skip("no GPU here: ", err)
@@ -356,7 +423,7 @@ func TestPicture(t *testing.T) {
 	r.u.text = newTextState(r.u.c)
 	r.press("Скрыть")
 	r.press("Русский")
-	n := &news{auto: true, s: update.State{Phase: update.Available, Release: update.Release{Version: "0.3.2", RU: "Стало лучше."}}}
+	n := &news{auto: true, s: update.State{Phase: update.Available, Release: update.Release{Version: "0.3.3", RU: "Стало лучше."}}}
 	r.u.c.Updates, r.u.c.SaveAuto, r.u.auto.Value = n, func(bool) {}, true
 	r.press("Меню")
 	shot("menu.png")
@@ -364,7 +431,7 @@ func TestPicture(t *testing.T) {
 	r.press("Английская расшифровка")
 	shot("settings.png")
 	r.press("Меню")
-	r.press("Проверить обновления")
+	r.press("Обновить до 0.3.3")
 	n.s.Phase = update.Available
 	shot("updates.png")
 	r.u.c.Updates = nil
@@ -377,11 +444,43 @@ func TestPicture(t *testing.T) {
 	if d := os.Getenv("RECORDER_SHOT_DIR"); d != "" { // recordings and texts made up for the picture
 		r.press("Скрыть")
 		r.u.setFolder(d)
-		r.see("16 декабря")
 		r.press("Скрыть")
+		r.see("16 декабря")
 		r.press("16 декабря")
 		r.see("Осталось три вещи")
 		r.tape = tape{path: r.u.sel, at: 72 * time.Second}
 		shot("text.png")
+		r.click("Запись Встреча 2026-12-16 14-12", pointer.ButtonSecondary)
+		shot("right.png")
+		r.press("Удалить…")
+		shot("delete.png")
+		r.press("Отмена")
+		r.press("Расшифровать заново")
+		shot("again.png")
+		r.press("Отмена")
+		r.press("Сегодня, 09:30")
+		r.see("Расшифровать на английском")
+		shot("choose.png")
+	}
+	if d := os.Getenv("RECORDER_SHOT_DIR_EN"); d != "" {
+		lang.Set("en")
+		defer lang.Set("ru")
+		s.mu.Lock()
+		s.here[speech.English] = true
+		s.mu.Unlock()
+		r.u.c.Langs = map[speech.Lang]bool{speech.Russian: true, speech.English: true}
+		r.u.text = newTextState(r.u.c)
+		r.press("English")
+		r.u.setFolder(d)
+		r.press("Hide")
+		r.see("16 December")
+		r.press("16 December")
+		r.see("Three things")
+		r.tape = tape{path: r.u.sel, at: 72 * time.Second}
+		shot("text-en.png")
+		r.press("Menu")
+		shot("menu-en.png")
+		r.press("Settings")
+		shot("settings-en.png")
 	}
 }

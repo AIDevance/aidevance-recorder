@@ -95,38 +95,61 @@ func (r *rig) see(words string) {
 
 func (r *rig) record(d time.Duration) string {
 	r.t.Helper()
-	r.press("Записать")
+	r.press(T("Record", "Записать"))
 	r.until("recording", func() bool { return r.status().On && r.idle() })
 	time.Sleep(d)
 	p := r.status().Path
-	r.press("Остановить")
+	r.press(T("Stop", "Остановить"))
 	r.until("stopped", func() bool { return !r.status().On && r.idle() })
 	return p
 }
 
-// Р4: nothing is downloaded until a tick asks for it; the first language downloaded is the one used.
-func TestDownloadByTick(t *testing.T) {
+// Р4: nothing is downloaded unasked. The block of the panel: «install», how far it is, «on»; the tick switches it off and on;
+// one language at a time.
+func TestInstallInPanel(t *testing.T) {
 	s := &store{here: map[speech.Lang]bool{}, slow: make(chan struct{})}
 	r := textRig(t, s)
-	r.press("Включить голос в текст")
-	r.see("Галочка скачает модель: 51 МБ")
-	r.press("Русская расшифровка")
+	r.see("На каком языке расшифровывать")
+	r.see("Английский")
+	if s.Installed(speech.Russian) || r.u.Busy() {
+		t.Fatal("downloaded unasked")
+	}
+	r.press("Установить") // the first of the two is Russian
+	r.see("34 %")
+	r.press("34 %") // where it can be stopped
 	r.see("Скачивается: 34 %")
+	r.press("← Назад")
 	close(s.slow)
-	r.see("Готова к работе")
+	r.see("Выбран")
 	if r.lang != speech.Russian || !r.langs[speech.Russian] || r.langs[speech.English] {
 		t.Errorf("kept: %q %v", r.lang, r.langs)
 	}
-	r.see("Русский")
-	if r.seen("English") {
-		t.Error("a language that is not here is offered")
+	r.press("Русский")
+	r.see("Выбрать")
+	if r.lang != none {
+		t.Errorf("switched off: %q", r.lang)
+	}
+	r.press("Выбрать") // the button does what the tick does
+	r.see("Выбран")
+	if r.lang != speech.Russian {
+		t.Errorf("on again: %q", r.lang)
+	}
+	r.press("Английский") // its tick installs it, and then it is the one in use
+	r.until("English in use", func() bool { return r.lang == speech.English })
+	r.see("Выбрать") // Russian
+	r.see("Выбран")
+	r.press("Русский")
+	if r.lang != speech.Russian || !r.langs[speech.English] {
+		t.Errorf("back: %q %v", r.lang, r.langs)
 	}
 }
 
 func TestDownloadStoppedOrFailed(t *testing.T) {
 	s := &store{here: map[speech.Lang]bool{}, slow: make(chan struct{})}
 	r := textRig(t, s)
-	r.press("Включить голос в текст")
+	r.press("Меню")
+	r.press("Настройки")
+	r.see("Галочка скачает модель: 51 МБ")
 	r.press("Английская расшифровка")
 	r.see("Скачивается")
 	r.press("Отменить")
@@ -134,12 +157,20 @@ func TestDownloadStoppedOrFailed(t *testing.T) {
 	s.slow, s.fail = nil, errors.New("нет связи")
 	r.press("Английская расшифровка")
 	r.see("нет связи")
+	r.press("← Назад")
+	r.see("нет связи") // and in the panel
+	if r.lang != none {
+		t.Errorf("in use: %q", r.lang)
+	}
 }
 
 // Р3: a model another program has brought is used at once.
 func TestFoundModel(t *testing.T) {
 	r := textRig(t, &store{here: map[speech.Lang]bool{}}, speech.English)
-	r.see("English")
+	r.press("Выбрать")
+	if r.see("Выбран"); r.lang != speech.English {
+		t.Errorf("in use: %q", r.lang)
+	}
 }
 
 // A dictation: record, stop - its text is on the screen, and one press copies it.
@@ -160,7 +191,7 @@ func TestDictation(t *testing.T) {
 	r.see("есть текст")
 }
 
-// Р5: the language is the person's choice: with two of them an old recording asks; «Нет» makes no text by itself.
+// Р5: the language is the person's choice, and it is seen over every recording: two buttons, and «again» always asks.
 func TestAskLanguage(t *testing.T) {
 	s := &store{here: map[speech.Lang]bool{}}
 	r := textRig(t, s, speech.Russian, speech.English)
@@ -170,20 +201,47 @@ func TestAskLanguage(t *testing.T) {
 		t.Fatal("a text nobody asked for")
 	}
 	r.press("Скрыть")
-	r.press("Сделать текст")
 	r.see("На каком языке запись?")
-	r.press("Отмена")
-	r.press("Сделать текст")
-	r.u.mu.Lock()
-	en := r.u.dlg.buttons[1]
-	r.u.mu.Unlock()
-	en.b.Click()
-	r.frame()
+	r.see("Расшифровать на русском")
+	r.press("Расшифровать на английском")
 	want := strings.TrimSuffix(p, ".ogg") + " — текст (английский).txt"
 	r.until("the file", func() bool { _, err := os.Stat(want); return err == nil })
 	r.see("Текст готов")
+	r.see("текст на английском")
+	opened := s.open
+	r.press("Расшифровать заново")
+	r.see("Сейчас текст на английском")
+	r.press("Отмена")
+	if s.open != opened {
+		t.Error("begun with no answer")
+	}
+	r.press("Расшифровать заново")
+	r.answer(0, "Русский")
+	r.see("текст на русском")
+	if r.lang != none {
+		t.Errorf("the panel was changed: %q", r.lang)
+	}
 	if left, _ := filepath.Glob(filepath.Join(filepath.Dir(p), "*.part")); len(left) > 0 {
 		t.Error(left)
+	}
+}
+
+// A language that is not here is installed from the recording; the panel keeps its own.
+func TestInstallAtRecording(t *testing.T) {
+	s := &store{here: map[speech.Lang]bool{speech.Russian: true}, slow: make(chan struct{})}
+	r := textRig(t, s, speech.Russian)
+	r.press("Русский") // off: no text by itself
+	if r.lang != none {
+		r.press("Русский")
+	}
+	r.record(300 * time.Millisecond)
+	r.see("Расшифровать на русском")
+	r.press("Установить английский")
+	r.see("Английский: 34 %")
+	close(s.slow)
+	r.see("Расшифровать на английском")
+	if r.lang != none || !r.langs[speech.English] {
+		t.Errorf("kept: %q %v", r.lang, r.langs)
 	}
 }
 
@@ -279,7 +337,7 @@ func TestMeeting(t *testing.T) {
 // Another folder: kept, shown, recorded to; one that cannot be written to is refused.
 func TestFolder(t *testing.T) {
 	r := textRig(t, &store{here: map[speech.Lang]bool{}})
-	r.pick = filepath.Join(t.TempDir(), "Другая")
+	r.pick = filepath.Join(tempDir(t), "Другая")
 	r.press("Меню")
 	r.press("Настройки")
 	r.press("Выбрать другую…")
@@ -365,9 +423,18 @@ func TestUpdates(t *testing.T) {
 	r.press("Обновить")
 	r.until("asked", func() bool { return n.asked == 1 })
 	r.see("Скачивается версия 0.9.0")
+	n.s.Phase = update.Latest
 	r.press("Меню")
 	r.press("Проверить обновления")
 	r.until("asked again", func() bool { return n.asked == 2 })
+	r.press("← Назад")
+	n.s.Phase = update.Available
+	if s := r.u.UpdateName(); s != "Обновить до 0.9.0" {
+		t.Errorf("the tray says %q", s)
+	}
+	r.u.UpdateByHand() // the tray's menu: the window opens at the card
+	r.until("asked by the tray", func() bool { return n.asked == 3 })
+	r.see("Обновлять автоматически")
 	n.s.Phase = update.Available
 	r.see("Обновить до 0.9.0")
 	r.press("Обновлять автоматически")

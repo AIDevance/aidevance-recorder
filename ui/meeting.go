@@ -3,7 +3,6 @@ package ui
 // The right side: one recording - its sound, and under it its text. A place in the text is a place in the sound.
 
 import (
-	"fmt"
 	"image"
 	"image/color"
 	"os"
@@ -23,6 +22,8 @@ import (
 	"gioui.org/text"
 	"gioui.org/widget"
 	"gioui.org/widget/material"
+
+	"aidevance-recorder/speech"
 )
 
 // Player of a recording: play.Player.
@@ -35,10 +36,23 @@ type Player interface {
 // para - a paragraph of a text.
 type para struct {
 	at   time.Duration // -1 - not said
-	who  string
+	who  int           // mic, pc; 0 - not said
 	text string
 	here widget.Clickable // the sound from this place
 	sel  widget.Selectable
+}
+
+const mic, pc = 1, 2
+
+// speaker of a paragraph: the source it was heard in.
+func speaker(who int) string {
+	switch who {
+	case mic:
+		return T("Microphone", "Микрофон")
+	case pc:
+		return T("Computer", "Компьютер")
+	}
+	return ""
 }
 
 // doc - the text of a recording as it is shown.
@@ -46,7 +60,7 @@ type doc struct {
 	recording, file string
 	when            time.Time
 	raw             string
-	lang            string // as our own files are named; "" - somebody else's text
+	lang            speech.Lang // none - somebody else's text
 	paras           []*para
 }
 
@@ -75,9 +89,9 @@ func parse(raw string) (out []*para) {
 			s, _ := strconv.Atoi(m[3])
 			p.at, p.text = time.Duration(h*3600+mi*60+s)*time.Second, m[4]
 		}
-		for _, w := range []string{"Микрофон", "Компьютер"} {
+		for i, w := range []string{"Microphone", "Computer", "Микрофон", "Компьютер"} { // whatever the window's language was then
 			if t, ok := strings.CutPrefix(p.text, w+": "); ok {
-				p.who, p.text = w, t
+				p.who, p.text = mic+i%2, t
 			}
 		}
 		p.sel.SetText(p.text)
@@ -94,13 +108,8 @@ func (u *UI) load() {
 	if sel == "" {
 		return
 	}
-	f := textOf(sel)
-	if f == "" {
-		u.mu.Lock()
-		f = u.text.others[sel]
-		u.mu.Unlock()
-	}
-	d := &doc{recording: sel, file: f}
+	f := u.anyText(sel)
+	d := &doc{recording: sel, file: f, lang: langOfText(sel, f)}
 	if f != "" {
 		st, err := os.Stat(f)
 		if err != nil {
@@ -112,13 +121,10 @@ func (u *UI) load() {
 		}
 		b, err := os.ReadFile(f)
 		if err != nil {
-			u.say(true, "Текст не открылся: "+err.Error())
+			u.say(true, T("The text did not open: ", "Текст не открылся: ")+err.Error())
 			return
 		}
 		d.raw = strings.TrimSpace(strings.ReplaceAll(strings.TrimPrefix(string(b), "\ufeff"), "\r\n", "\n"))
-		if i := strings.LastIndex(f, " — текст ("); i > 0 {
-			d.lang = strings.TrimSuffix(f[i+len(" — текст ("):], ").txt")
-		}
 		d.paras = parse(d.raw)
 	} else if had != nil && had.recording == sel && had.file == "" {
 		return
@@ -132,6 +138,16 @@ func (u *UI) load() {
 	}
 	u.mu.Unlock()
 	u.redraw()
+}
+
+// anyText of a recording: ours, or one made elsewhere; "" - none.
+func (u *UI) anyText(recording string) string {
+	if f := textOf(recording); f != "" {
+		return f
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.text.others[recording]
 }
 
 // others - texts made elsewhere: «<recording> — расшифровка.md», or one that names the recording in its first lines.
@@ -210,7 +226,7 @@ func (u *UI) updateSound(gtx layout.Context) {
 	}
 	if err != nil && err != u.sound.told && path == f.path {
 		u.sound.told = err
-		u.say(true, "Запись не играет: "+err.Error())
+		u.say(true, T("The recording does not play: ", "Запись не играет: ")+err.Error())
 	}
 	at, on := u.place(f)
 	for u.sound.play.Clicked(gtx) {
@@ -241,7 +257,7 @@ func (u *UI) updateSound(gtx layout.Context) {
 	}
 	for u.sound.file.Clicked(gtx) {
 		if err := u.c.Open(f.path); err != nil {
-			u.say(true, "Запись не открылась: "+err.Error())
+			u.say(true, T("The recording did not open: ", "Запись не открылась: ")+err.Error())
 		}
 	}
 }
@@ -256,7 +272,7 @@ func (u *UI) meeting(gtx layout.Context) layout.Dimensions {
 	var work *job
 	for _, j := range u.text.jobs {
 		if j.path == f.path {
-			work = &job{done: j.done, cancel: j.cancel}
+			work = &job{done: j.done, cancel: j.cancel, lang: j.lang}
 		}
 	}
 	u.mu.Unlock()
@@ -292,34 +308,45 @@ func line(gtx layout.Context) layout.Dimensions {
 }
 
 func (u *UI) meetingHead(gtx layout.Context, f file, d *doc, work *job) layout.Dimensions {
-	return layout.Inset{Left: 18, Right: 10, Top: 10, Bottom: 10}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		row := []layout.FlexChild{layout.Flexed(1, full(func(gtx layout.Context) layout.Dimensions {
-			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					l := material.Label(u.th, 20, titleOf(f.name, time.Now()))
-					l.MaxLines = 1
-					return l.Layout(gtx)
-				}),
-				layout.Rigid(u.label(about(f), 13, colMuted, font.Normal)))
-		}))}
-		if d != nil && d.file != "" && work == nil {
-			copied := "Скопировать текст"
-			if time.Since(u.text.copied) < 3*time.Second {
-				copied = "Скопировано ✓"
-			}
-			row = append(row,
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return u.button(gtx, &u.text.copy, copied, colAccent, true)
-				}), gap(6),
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return u.flat(gtx, &u.text.open, "Открыть файл")
-				}),
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return u.flat(gtx, &u.text.again, "Расшифровать заново")
-				}))
+	ready := d != nil && d.file != "" && work == nil
+	var in []layout.Widget
+	add := func(b *widget.Clickable, name string, c color.NRGBA, solid bool) {
+		in = append(in, func(gtx layout.Context) layout.Dimensions { return u.act(gtx, b, name, c, solid) })
+	}
+	if ready {
+		copied := T("Copy text", "Скопировать текст")
+		if time.Since(u.text.copied) < 3*time.Second {
+			copied = T("Copied ✓", "Скопировано ✓")
 		}
-		return layout.Flex{Alignment: layout.Middle}.Layout(gtx, row...)
-	})
+		add(&u.text.copy, copied, colWhite, true)
+	}
+	if u.c.Share != nil || u.c.CopyFile != nil {
+		add(&u.share, T("Share", "Поделиться"), colAccent, false)
+	}
+	if ready {
+		add(&u.text.open, T("Open file", "Открыть файл"), colAccent, false)
+		add(&u.text.again, T("Transcribe again", "Расшифровать заново"), colAccent, false)
+	}
+	if u.c.Recycle != nil {
+		add(&u.del, T("Delete", "Удалить"), colRed, false)
+	}
+	return layout.Inset{Left: 18, Right: 10, Top: 10, Bottom: 12}.Layout(gtx, full(func(gtx layout.Context) layout.Dimensions {
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				l := material.Label(u.th, 20, titleOf(f.name, time.Now()))
+				l.MaxLines = 1
+				return l.Layout(gtx)
+			}),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				row := []layout.FlexChild{layout.Rigid(u.label(about(f), 13, colMuted, font.Normal))}
+				if ready {
+					row = append(row, layout.Rigid(u.label("  ·  ", 13, colMuted, font.Normal)),
+						layout.Rigid(u.label(T("text ", "текст ")+inLang(langOfText(d.recording, d.file)), 13, colOK, font.Normal)))
+				}
+				return layout.Flex{}.Layout(gtx, row...)
+			}), gap(10),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions { return flow(gtx, gtx.Dp(6), in...) }))
+	}))
 }
 
 // soundCard - the recording itself: play, the place in it, the file.
@@ -338,7 +365,7 @@ func (u *UI) soundCard(gtx layout.Context, f file) layout.Dimensions {
 					return layout.Dimensions{}
 				}
 				return u.sound.play.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-					semantic.DescriptionOp(map[bool]string{false: "Прослушать", true: "Приостановить звук"}[on]).Add(gtx.Ops)
+					semantic.DescriptionOp(map[bool]string{false: T("Play", "Прослушать"), true: T("Pause the sound", "Приостановить звук")}[on]).Add(gtx.Ops)
 					return playSign(gtx, on)
 				})
 			}), gap(12),
@@ -363,7 +390,7 @@ func (u *UI) soundCard(gtx layout.Context, f file) layout.Dimensions {
 					}))
 			})), gap(8),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return u.flat(gtx, &u.sound.file, "В проигрывателе")
+				return u.flat(gtx, &u.sound.file, T("In a player", "В проигрывателе"))
 			}))
 	})
 }
@@ -394,21 +421,24 @@ func playSign(gtx layout.Context, on bool) layout.Dimensions {
 func (u *UI) paragraphs(gtx layout.Context, d *doc) layout.Dimensions {
 	return material.List(u.th, &u.text.scroll).Layout(gtx, len(d.paras)+1, func(gtx layout.Context, i int) layout.Dimensions {
 		if i == len(d.paras) {
-			said := "Расшифровку сделала программа, язык: " + d.lang + ". В словах бывают ошибки: важное сверяйте с записью."
-			if d.lang == "" {
-				said = "Текст взят из файла «" + filepath.Base(d.file) + "»."
+			said := T("Written by the program from Russian speech. Words may be wrong: check what matters against the recording.", "Расшифровку сделала программа, язык: русский. В словах бывают ошибки: важное сверяйте с записью.")
+			switch d.lang {
+			case speech.English:
+				said = T("Written by the program from English speech. Words may be wrong: check what matters against the recording.", "Расшифровку сделала программа, язык: английский. В словах бывают ошибки: важное сверяйте с записью.")
+			case none:
+				said = F("The text is from the file “%s”.", "Текст взят из файла «%s».", filepath.Base(d.file))
 			}
 			return layout.Inset{Left: 18, Right: 18, Top: 10, Bottom: 18}.Layout(gtx, u.label(said, 12, colMuted, font.Normal))
 		}
 		p := d.paras[i]
 		ground, side := colPeer, layout.W
-		if p.who == "Микрофон" {
+		if p.who == mic {
 			ground, side = colOwn, layout.E
 		}
 		return layout.Inset{Left: 18, Right: 18, Top: 4, Bottom: 4}.Layout(gtx, full(func(gtx layout.Context) layout.Dimensions {
 			return side.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 				gtx.Constraints.Min = image.Point{}
-				if p.who != "" {
+				if p.who != 0 {
 					gtx.Constraints.Max.X = gtx.Constraints.Max.X * 86 / 100
 				}
 				return box(gtx, ground, ground, 10, func(gtx layout.Context) layout.Dimensions {
@@ -440,15 +470,15 @@ func (u *UI) mark(gtx layout.Context, p *para) layout.Dimensions {
 	return layout.Flex{Alignment: layout.Baseline}.Layout(gtx,
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return p.here.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				semantic.DescriptionOp("Слушать с " + Clock(p.at)).Add(gtx.Ops)
+				semantic.DescriptionOp(T("Play from ", "Слушать с ") + Clock(p.at)).Add(gtx.Ops)
 				return u.label(Clock(p.at), 13, colAccent, font.SemiBold)(gtx)
 			})
 		}),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			if p.who == "" {
+			if p.who == 0 {
 				return layout.Dimensions{}
 			}
-			return layout.Inset{Left: 8}.Layout(gtx, u.label(p.who, 13, colMuted, font.Normal))
+			return layout.Inset{Left: 8}.Layout(gtx, u.label(speaker(p.who), 13, colMuted, font.Normal))
 		}))
 }
 
@@ -461,9 +491,9 @@ func middle(gtx layout.Context, in ...layout.FlexChild) layout.Dimensions {
 }
 
 func (u *UI) working(gtx layout.Context, f file, j *job) layout.Dimensions {
-	said := "Ждёт очереди: сначала закончится другая расшифровка"
+	said := T("Waiting: another text is finished first", "Ждёт очереди: сначала закончится другая расшифровка")
 	if j.cancel != nil {
-		said = fmt.Sprintf("Пишу текст… %d %%", int(j.done*100))
+		said = T("Writing the text ", "Пишу текст ") + inLang(j.lang) + "… " + percent(j.done)
 	}
 	return middle(gtx,
 		layout.Rigid(u.label(said, 16, colText, font.Normal)), gap(10),
@@ -472,7 +502,7 @@ func (u *UI) working(gtx layout.Context, f file, j *job) layout.Dimensions {
 			return meter(gtx, min(j.done, 0.98), colAccent)
 		}), gap(8),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return u.flat(gtx, press(u.text.stopJob, f.path), "Остановить расшифровку")
+			return u.flat(gtx, press(u.text.stopJob, f.path), T("Stop making the text", "Остановить расшифровку"))
 		}))
 }
 
@@ -480,12 +510,17 @@ func (u *UI) noText(gtx layout.Context, f file) layout.Dimensions {
 	if u.c.Speech == nil {
 		return layout.Dimensions{Size: gtx.Constraints.Max}
 	}
-	u.mu.Lock()
-	can := len(u.ready()) > 0
-	u.mu.Unlock()
-	said, do := "Расшифровки этой записи ещё нет.", "Сделать текст"
-	if !can {
-		said, do = "Расшифровки этой записи нет. Чтобы программа писала текст, скачайте модель: русскую или английскую.", "Выбрать модель…"
+	said := T("This recording has no text yet.\nWhat language is it in?", "Расшифровки этой записи ещё нет.\nНа каком языке запись?")
+	var in []layout.Widget
+	for _, l := range langs {
+		name, main := u.textButton(l)
+		ink := colAccent
+		if main {
+			ink = colWhite
+		}
+		in = append(in, func(gtx layout.Context) layout.Dimensions {
+			return u.act(gtx, press(u.text.toText, textIn{f.path, l}), name, ink, main)
+		})
 	}
 	return middle(gtx,
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -494,15 +529,15 @@ func (u *UI) noText(gtx layout.Context, f file) layout.Dimensions {
 			return l.Layout(gtx)
 		}), gap(12),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return u.button(gtx, press(u.text.toText, f.path), do, colAccent, true)
+			return flow(gtx, gtx.Dp(8), in...)
 		}))
 }
 
 func (u *UI) welcome(gtx layout.Context) layout.Dimensions {
 	return middle(gtx,
-		layout.Rigid(u.label("Здесь будут запись и её расшифровка", 18, colText, font.Normal)), gap(8),
+		layout.Rigid(u.label(T("A recording and its text will be here", "Здесь будут запись и её расшифровка"), 18, colText, font.Normal)), gap(8),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			l := material.Label(u.th, 15, "Отметьте слева, что записывать, и нажмите «Записать». Для диктовки достаточно микрофона.")
+			l := material.Label(u.th, 15, T("Tick on the left what to record and press “Record”. For a dictation the microphone is enough.", "Отметьте слева, что записывать, и нажмите «Записать». Для диктовки достаточно микрофона."))
 			l.Color, l.Alignment = colMuted, text.Middle
 			return l.Layout(gtx)
 		}))

@@ -14,14 +14,15 @@ import (
 	"sync"
 	"syscall"
 	"time"
-	"unsafe"
 
 	"gioui.org/app"
 	"gioui.org/io/event"
 	"golang.org/x/sys/windows"
 
 	"aidevance-recorder/engine"
+	"aidevance-recorder/lang"
 	"aidevance-recorder/play"
+	"aidevance-recorder/share"
 	"aidevance-recorder/speech"
 	"aidevance-recorder/tray"
 	"aidevance-recorder/ui"
@@ -34,7 +35,8 @@ var version = "dev" // the VERSION file, by build.sh
 type settings struct {
 	Mic      bool                 `json:"mic"`
 	Computer bool                 `json:"computer"`
-	Folder   string               `json:"folder,omitempty"`        // "" - Desktop\Записи встреч
+	Folder   string               `json:"folder,omitempty"`        // "" - the usual one
+	Window   string               `json:"window,omitempty"`        // the language of the window: "en", "ru"
 	Text     speech.Lang          `json:"text"`                    // the text wanted after a recording: "ru", "en", ""
 	Langs    map[speech.Lang]bool `json:"langs,omitempty"`         // the languages used here
 	Manual   bool                 `json:"manualUpdates,omitempty"` // new versions do not come by themselves
@@ -61,6 +63,8 @@ func main() {
 	if dir == "" {
 		dir = filepath.Join(os.Getenv("LOCALAPPDATA"), ui.Title)
 	}
+	set := readSettings(dir)
+	lang.Set(set.Window)
 	self, _ := os.Executable()
 	in := newInstaller(dir, self, *data == "", *yes)
 	in.hidden = *hidden
@@ -72,10 +76,28 @@ func main() {
 		in.install()
 		return
 	}
-	run(dir, *hidden, *releases, *data == "", in.installed())
+	run(dir, set, *hidden, *releases, *data == "", in.installed())
 }
 
-func run(dir string, hidden bool, releases string, real, installed bool) {
+func settingsFile(dir string) string { return filepath.Join(dir, "settings.json") }
+
+// readSettings of the data folder. The window is in English until the person says otherwise; one that was used before 0.3.2,
+// when there was only Russian, stays Russian.
+func readSettings(dir string) settings {
+	set := settings{Mic: true, Computer: true}
+	b, err := os.ReadFile(settingsFile(dir))
+	if err == nil {
+		_ = json.Unmarshal(b, &set)
+	}
+	if set.Window == "" {
+		if set.Window = "en"; err == nil {
+			set.Window = "ru"
+		}
+	}
+	return set
+}
+
+func run(dir string, set settings, hidden bool, releases string, real, installed bool) {
 	one := newInstance(dir)
 	if !one.first {
 		allowForeground.Call(^uintptr(0)) // the running one may come to the front
@@ -83,16 +105,12 @@ func run(dir string, hidden bool, releases string, real, installed bool) {
 		return
 	}
 	crashFile(dir)
-	set := settings{Mic: true, Computer: true}
-	file := filepath.Join(dir, "settings.json")
-	if b, err := os.ReadFile(file); err == nil {
-		_ = json.Unmarshal(b, &set)
-	}
+	file := settingsFile(dir)
 	usual := usualFolder()
 	folder := set.Folder
 	if folder == "" {
-		if folder = usual; hasRecordings(oldFolder()) { // of a version before 0.3.1: the recordings stay in sight
-			folder = oldFolder()
+		if folder = oldFolder(); folder == "" { // the recordings of an earlier version stay in sight
+			folder = usual
 		}
 		_ = os.MkdirAll(folder, 0o755) // a failure is told of when a recording begins
 	}
@@ -124,6 +142,7 @@ func run(dir string, hidden bool, releases string, real, installed bool) {
 		upd.First = 10 * time.Second
 	}
 	u = ui.New(ui.Config{
+		Hidden: hidden,
 		Engine: engine.New(wasapi.Clock, wasapi.Microphone(), wasapi.Computer()), Version: version, Folder: folder,
 		Mic: set.Mic, Computer: set.Computer, Denied: wasapi.ErrDenied, Fonts: fonts,
 		Save: func(mic, computer bool) {
@@ -135,7 +154,13 @@ func run(dir string, hidden bool, releases string, real, installed bool) {
 		PickFolder: func(now string) (string, error) { return pickFolder(win.handle(), now) },
 		Player:     &play.Player{}, Show: win.show, Tell: func(s string) { win.say(s) },
 		Updates: upd, SaveAuto: func(on bool) { save(func() { set.Manual = !on }) },
-		Copy: copyText, Speech: models{store}, Lang: set.Text, Langs: set.Langs,
+		Copy: func(s string) error { return copyText(win.handle(), s) }, CopyFile: func(p string) error { return copyFile(win.handle(), p) },
+		Share: func(title, words, path string) error {
+			return share.Show(win.handle(), u.OnWindow, title, words, path)
+		},
+		Recycle:  func(paths ...string) error { return recycle(win.handle(), paths...) },
+		SaveLang: func(l string) { save(func() { set.Window = l }) },
+		Speech:   models{store}, Lang: set.Text, Langs: set.Langs,
 		SaveText: func(l speech.Lang, on map[speech.Lang]bool) { save(func() { set.Text, set.Langs = l, on }) },
 		Open: func(path string) error {
 			p, err := windows.UTF16PtrFromString(path)
@@ -151,27 +176,27 @@ func run(dir string, hidden bool, releases string, real, installed bool) {
 		View: func(e event.Event) {
 			if v, ok := e.(app.Win32ViewEvent); ok && v.HWND != 0 {
 				win.set(v.HWND)
-				guard(v.HWND, win.stay, func() bool {
+				guard(v.HWND, func() bool {
 					if u.Leaving() || !win.inTray() {
 						return u.MayClose()
 					}
 					win.hide()
 					save(func() {
 						if !set.Told {
-							win.say("Программа осталась здесь. Щелчок по значку откроет окно, правая кнопка — меню.")
+							win.say(lang.T("The program stays here. A click on the icon opens the window, the right button - a menu.", "Программа осталась здесь. Щелчок по значку откроет окно, правая кнопка — меню."))
 						}
 						set.Told = true
 					})
 					return false
 				})
-				if win.stay() { // started without a hidden first window: it is out already
-					go win.hide()
-				}
 			}
 		},
 	})
-	win.icon, _ = tray.New(1, ui.Title+" "+version, win.show, func() []tray.Item { return trayMenu(u, win, upd) })
-	win.stays.Store(hidden && win.inTray())
+	win.open = u.Show
+	win.icon, _ = tray.New(1, ui.Title+" "+version, win.show, func() []tray.Item { return trayMenu(u, win) })
+	if !win.inTray() { // no icon to open it by
+		u.Show()
+	}
 	go win.follow(u)
 	if number := strings.Trim(version, "0123456789.") == ""; number && installed { // a build without a version has nothing to compare, one run from anywhere is not replaced by itself
 		go upd.Run(context.Background())
@@ -203,24 +228,15 @@ func crashFile(dir string) {
 	}
 }
 
-// guard the window: WM_CLOSE is asked about first (Л11), and a window that is to stay in the tray is not shown - Gio itself
-// has neither.
-func guard(hwnd uintptr, stay, may func() bool) {
-	const wmClose, wmPosChanging, wndProc = 0x0010, 0x0046, ^uintptr(3) // GWLP_WNDPROC = -4
+// guard the window: WM_CLOSE is asked about first (Л11) - Gio itself does not.
+func guard(hwnd uintptr, may func() bool) {
+	const wmClose, wndProc = 0x0010, ^uintptr(3) // GWLP_WNDPROC = -4
 	var old uintptr
 	ready := make(chan struct{})
 	cb := syscall.NewCallback(func(h, msg, w, l uintptr) uintptr {
 		<-ready
 		if msg == wmClose && !may() {
 			return 0
-		}
-		if msg == wmPosChanging && stay() {
-			p := (*struct {
-				wnd, after   uintptr
-				x, y, cx, cy int32
-				flags        uint32
-			})(*(*unsafe.Pointer)(unsafe.Pointer(&l))) // WINDOWPOS, the system's
-			p.flags = p.flags&^0x40 | 0x10 // no SWP_SHOWWINDOW, SWP_NOACTIVATE
 		}
 		r, _, _ := callWindowProc.Call(old, h, msg, w, l)
 		return r
@@ -318,38 +334,10 @@ type models struct{ speech.Store }
 func (m models) Open(l speech.Lang) (ui.Voice, error) { return speech.Open(m.Store, l) }
 
 // copyText to the clipboard.
-func copyText(s string) error {
+func copyText(owner uintptr, s string) error {
 	u, err := windows.UTF16FromString(strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\n", "\r\n"))
 	if err != nil {
 		return err
 	}
-	runtime.LockOSThread() // the clipboard belongs to a thread while it is open
-	defer runtime.UnlockOSThread()
-	k := windows.NewLazySystemDLL("kernel32.dll")
-	var ok uintptr
-	for range 20 { // another program may hold it for a moment
-		if ok, _, err = user32.NewProc("OpenClipboard").Call(0); ok != 0 {
-			break
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
-	if ok == 0 {
-		return err
-	}
-	defer user32.NewProc("CloseClipboard").Call()
-	h, _, err := k.NewProc("GlobalAlloc").Call(2 /* GMEM_MOVEABLE */, uintptr(len(u)*2))
-	if h == 0 {
-		return err
-	}
-	p, _, err := k.NewProc("GlobalLock").Call(h)
-	if p == 0 {
-		return err
-	}
-	k.NewProc("RtlMoveMemory").Call(p, uintptr(unsafe.Pointer(&u[0])), uintptr(len(u)*2))
-	k.NewProc("GlobalUnlock").Call(h)
-	user32.NewProc("EmptyClipboard").Call()
-	if ok, _, err = user32.NewProc("SetClipboardData").Call(13 /* CF_UNICODETEXT */, h); ok == 0 {
-		return err
-	}
-	return nil // the clipboard has the memory now
+	return clip(owner, map[uint32][]byte{13 /* CF_UNICODETEXT */ : bytesOf(u)})
 }

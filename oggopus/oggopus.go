@@ -9,6 +9,8 @@ import (
 	"errors"
 	"io"
 	"os"
+
+	"aidevance-recorder/lang"
 )
 
 const (
@@ -222,11 +224,11 @@ func NewReader(r io.Reader) (*Reader, error) {
 	o := &Reader{r: bufio.NewReaderSize(r, 128<<10)}
 	for o.heads < 2 {
 		if err := o.page(); err != nil {
-			return nil, errors.New("это не запись Ogg Opus")
+			return nil, lang.E("this is not an Ogg Opus recording", "это не запись Ogg Opus")
 		}
 	}
 	if o.Channels < 1 || o.Channels > 2 {
-		return nil, errors.New("в записи не один и не два канала")
+		return nil, lang.E("the recording has neither one nor two channels", "в записи не один и не два канала")
 	}
 	return o, nil
 }

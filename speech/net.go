@@ -2,10 +2,11 @@ package speech
 
 import (
 	"errors"
-	"fmt"
 	"net"
 	"net/url"
 	"strings"
+
+	"aidevance-recorder/lang"
 )
 
 // proxySettings - what the system is told of the way to the network; empty - straight.
@@ -82,14 +83,14 @@ func (e *NetError) Unwrap() error { return e.Err }
 func explain(err error, via *url.URL) error {
 	var dns *net.DNSError
 	var op *net.OpError
-	say := "Нет связи с GitHub, откуда скачивается модель. Проверьте интернет и VPN и поставьте галочку снова."
+	say := lang.T("No connection to GitHub, where the model comes from. Check the internet and the VPN and put the tick again.", "Нет связи с GitHub, откуда скачивается модель. Проверьте интернет и VPN и поставьте галочку снова.")
 	switch {
 	case via != nil && errors.As(err, &op) && op.Op == "proxyconnect", via != nil && errors.As(err, &op) && op.Op == "dial":
-		say = fmt.Sprintf("Windows настроена выходить в интернет через прокси или VPN (%s), но он не отвечает. Включите VPN и поставьте галочку снова.", via.Host)
+		say = lang.F("Windows is set to reach the internet through a proxy or a VPN (%s), but it does not answer. Turn the VPN on and put the tick again.", "Windows настроена выходить в интернет через прокси или VPN (%s), но он не отвечает. Включите VPN и поставьте галочку снова.", via.Host)
 	case forbidden(err):
-		say = "VPN или защита Windows не пускает программу в интернет. Проверьте, что VPN включён, и поставьте галочку снова."
+		say = lang.T("The VPN or the Windows firewall does not let the program out to the internet. Check that the VPN is on and put the tick again.", "VPN или защита Windows не пускает программу в интернет. Проверьте, что VPN включён, и поставьте галочку снова.")
 	case errors.As(err, &dns):
-		say = "Нет интернета, или сеть не находит GitHub. Проверьте связь и поставьте галочку снова."
+		say = lang.T("No internet, or the network does not find GitHub. Check the connection and put the tick again.", "Нет интернета, или сеть не находит GitHub. Проверьте связь и поставьте галочку снова.")
 	}
 	return &NetError{say, err}
 }

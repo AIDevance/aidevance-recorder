@@ -38,6 +38,28 @@ func (u *UI) Busy() bool {
 	return u.busy || u.dlg != nil || len(u.text.jobs) > 0
 }
 
+// UpdateName - the item «update» of the menus, as it is now.
+func (u *UI) UpdateName() string {
+	switch s := u.c.Updates.State(); s.Phase {
+	case update.Available, update.Ready:
+		return F("Update to %s", "Обновить до %s", s.Release.Version)
+	case update.Downloading:
+		return F("Downloading version %s: %s", "Скачивается версия %s: %s", s.Release.Version, percent(s.Done))
+	case update.Installing:
+		return F("Installing version %s…", "Ставится версия %s…", s.Release.Version)
+	}
+	return T("Check for updates", "Проверить обновления")
+}
+
+// toUpdate by hand: the card of the updates is opened, it says what comes of it.
+func (u *UI) toUpdate() {
+	u.text.page, u.toUpdates = "settings", true
+	go u.c.Updates.Update()
+}
+
+// UpdateByHand - the same from the tray; the window is to be shown by who asks.
+func (u *UI) UpdateByHand() { u.later(u.toUpdate) }
+
 // newVersion - a yellow line under the name while there is a version to take.
 func (u *UI) newVersion(gtx layout.Context) layout.Dimensions {
 	if u.c.Updates == nil {
@@ -47,16 +69,16 @@ func (u *UI) newVersion(gtx layout.Context) layout.Dimensions {
 	said, do := "", ""
 	switch s.Phase {
 	case update.Available:
-		said, do = "Есть версия "+s.Release.Version, "Обновить"
+		said, do = F("Version %s is out", "Есть версия %s", s.Release.Version), T("Update", "Обновить")
 	case update.Downloading:
-		said = "Скачивается версия " + s.Release.Version + ": " + percent(s.Done)
+		said = F("Downloading version %s: %s", "Скачивается версия %s: %s", s.Release.Version, percent(s.Done))
 	case update.Ready:
-		said, do = "Версия "+s.Release.Version+" готова", "Поставить"
+		said, do = F("Version %s is ready", "Версия %s готова", s.Release.Version), T("Install", "Поставить")
 		if s.Asked {
-			said, do = "Версия "+s.Release.Version+" встанет, как закончится работа", ""
+			said, do = F("Version %s will be installed when the work ends", "Версия %s встанет, как закончится работа", s.Release.Version), ""
 		}
 	case update.Installing:
-		said = "Ставится версия " + s.Release.Version + "…"
+		said = F("Installing version %s…", "Ставится версия %s…", s.Release.Version)
 	default:
 		return layout.Dimensions{}
 	}
@@ -75,21 +97,21 @@ func (u *UI) newVersion(gtx layout.Context) layout.Dimensions {
 
 func (u *UI) updateCard(gtx layout.Context) layout.Dimensions {
 	s := u.c.Updates.State()
-	said, c, do := "", colMuted, "Проверить обновления"
+	said, c, do := "", colMuted, T("Check for updates", "Проверить обновления")
 	if !s.At.IsZero() {
-		said, c = "У вас последняя версия. Проверено "+s.At.Format("02.01 в 15:04"), colOK
+		said, c = F("You have the latest version. Checked on %s", "У вас последняя версия. Проверено %s", s.At.Format(T("2 Jan at 15:04", "02.01 в 15:04"))), colOK
 	}
 	switch {
 	case s.Checking:
-		said, c = "Проверяю…", colMuted
+		said, c = T("Checking…", "Проверяю…"), colMuted
 	case s.Phase == update.Available:
-		said, c, do = "Есть версия "+s.Release.Version+". "+s.Release.RU, colText, "Обновить до "+s.Release.Version
+		said, c, do = F("Version %s is out. %s", "Есть версия %s. %s", s.Release.Version, T(s.Release.EN, s.Release.RU)), colText, F("Update to %s", "Обновить до %s", s.Release.Version)
 	case s.Phase == update.Downloading:
-		said, c, do = "Скачивается версия "+s.Release.Version+": "+percent(s.Done), colAccent, ""
+		said, c, do = F("Downloading version %s: %s", "Скачивается версия %s: %s", s.Release.Version, percent(s.Done)), colAccent, ""
 	case s.Phase == update.Ready:
-		said, c, do = "Версия "+s.Release.Version+" скачана. "+s.Release.RU, colText, "Поставить сейчас"
+		said, c, do = F("Version %s is downloaded. %s", "Версия %s скачана. %s", s.Release.Version, T(s.Release.EN, s.Release.RU)), colText, T("Install now", "Поставить сейчас")
 	case s.Phase == update.Installing:
-		said, c, do = "Ставится версия "+s.Release.Version+"…", colAccent, ""
+		said, c, do = F("Installing version %s…", "Ставится версия %s…", s.Release.Version), colAccent, ""
 	}
 	if s.Err != "" && !s.Checking {
 		said, c = s.Err, colRed
@@ -97,11 +119,11 @@ func (u *UI) updateCard(gtx layout.Context) layout.Dimensions {
 	return box(gtx, colCard, colBorder, 12, func(gtx layout.Context) layout.Dimensions {
 		gtx.Constraints.Min.X = gtx.Constraints.Max.X
 		in := []layout.FlexChild{layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			cb := material.CheckBox(u.th, &u.auto, "Обновлять автоматически")
+			cb := material.CheckBox(u.th, &u.auto, T("Update automatically", "Обновлять автоматически"))
 			cb.TextSize, cb.IconColor = 15, colAccent
 			return cb.Layout(gtx)
 		}), gap(4),
-			layout.Rigid(u.label("Новые версии берутся с GitHub и ставятся, когда программа не нужна: окно закрыто или позади других, либо за компьютером никого нет 2 минуты. Во время записи и расшифровки — никогда.", 13, colMuted, font.Normal))}
+			layout.Rigid(u.label(T("New versions come from GitHub and are installed when the program is not needed: its window is closed or behind others, or nobody has touched the computer for 2 minutes. Never while recording or making a text.", "Новые версии берутся с GitHub и ставятся, когда программа не нужна: окно закрыто или позади других, либо за компьютером никого нет 2 минуты. Во время записи и расшифровки — никогда."), 13, colMuted, font.Normal))}
 		if said != "" {
 			in = append(in, gap(8), layout.Rigid(u.label(said, 14, c, font.Normal)))
 		}

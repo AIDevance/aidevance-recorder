@@ -43,18 +43,19 @@ static int pick_folder(ULONG_PTR owner, const wchar_t *title, const wchar_t *sta
 import "C"
 
 import (
-	"errors"
 	"runtime"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"aidevance-recorder/lang"
 )
 
 // pickFolder - Windows's own window for it; "" - the person gave it up.
 func pickFolder(owner uintptr, now string) (string, error) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	title, _ := windows.UTF16PtrFromString("Папка для записей")
+	title, _ := windows.UTF16PtrFromString(lang.T("Recordings folder", "Папка для записей"))
 	start, err := windows.UTF16PtrFromString(now)
 	if err != nil {
 		return "", err
@@ -67,5 +68,5 @@ func pickFolder(owner uintptr, now string) (string, error) {
 	case 0:
 		return "", nil
 	}
-	return "", errors.New("окно выбора папки не открылось")
+	return "", lang.E("the folder window did not open", "окно выбора папки не открылось")
 }

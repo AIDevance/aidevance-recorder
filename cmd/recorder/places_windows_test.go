@@ -11,13 +11,13 @@ import (
 // The usual folder is the person's own, not in a cloud, and is called without the user's name.
 func TestPlaces(t *testing.T) {
 	d := usualFolder()
-	if !filepath.IsAbs(d) || inCloud(d) || filepath.Base(d) != "Аудиозаписи" {
+	if !filepath.IsAbs(d) || inCloud(d) || filepath.Base(d) != "AIDevance Recorder" {
 		t.Error(d)
 	}
 	if n := folderName(d); strings.Contains(n, ":") {
 		t.Errorf("%s is called %s", d, n)
 	}
-	if n := folderName(filepath.Join(known(windows.FOLDERID_Desktop), "а", "б")); n != `Рабочий стол\а\б` {
+	if n := folderName(filepath.Join(known(windows.FOLDERID_Desktop), "а", "б")); n != `Desktop\а\б` {
 		t.Error(n)
 	}
 	if n := folderName(`D:\Записи`); n != `D:\Записи` {

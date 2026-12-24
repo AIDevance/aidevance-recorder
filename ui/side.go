@@ -16,11 +16,11 @@ import (
 	"gioui.org/op"
 	"gioui.org/op/clip"
 	"gioui.org/op/paint"
-	"gioui.org/unit"
 	"gioui.org/widget"
 	"gioui.org/widget/material"
 
 	"aidevance-recorder/engine"
+	"aidevance-recorder/lang"
 	"aidevance-recorder/speech"
 )
 
@@ -36,9 +36,12 @@ func (u *UI) side(gtx layout.Context, s engine.Status, note string, bad, busy bo
 	return layout.Inset{Top: 10, Bottom: 8}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 			pad(u.name), pad(u.newVersion), gap(8),
-			pad(func(gtx layout.Context) layout.Dimensions { return u.source(gtx, engine.Mic, s) }), gap(4),
-			pad(func(gtx layout.Context) layout.Dimensions { return u.source(gtx, engine.Computer, s) }), gap(6),
-			pad(u.textRow), gap(8),
+			pad(func(gtx layout.Context) layout.Dimensions {
+				return u.block(gtx, T("What to record", "Что записывать"),
+					func(gtx layout.Context) layout.Dimensions { return u.source(gtx, engine.Mic, s) },
+					func(gtx layout.Context) layout.Dimensions { return u.source(gtx, engine.Computer, s) })
+			}), gap(8),
+			pad(u.textBlock), gap(10),
 			pad(func(gtx layout.Context) layout.Dimensions { return u.buttons(gtx, s, busy) }),
 			pad(func(gtx layout.Context) layout.Dimensions { return u.said(gtx, note, bad) }),
 			gap(10),
@@ -53,14 +56,14 @@ func (u *UI) name(gtx layout.Context) layout.Dimensions {
 	return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 		layout.Flexed(1, full(func(gtx layout.Context) layout.Dimensions {
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-				layout.Rigid(u.label("Встречи", 20, colText, font.Normal)),
+				layout.Rigid(u.label(T("Meetings", "Встречи"), 20, colText, font.Normal)),
 				layout.Rigid(u.label(Title+" "+u.c.Version, 13, colMuted, font.Normal)))
 		})),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return u.dots.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				semantic.DescriptionOp("Меню").Add(gtx.Ops)
+				semantic.DescriptionOp(T("Menu", "Меню")).Add(gtx.Ops)
 				size := image.Pt(gtx.Dp(36), gtx.Dp(36))
-				if u.dots.Hovered() || u.menu {
+				if u.dots.Hovered() || u.pop != nil && u.pop.main {
 					paint.FillShape(gtx.Ops, colSelected, clip.UniformRRect(image.Rectangle{Max: size}, gtx.Dp(6)).Op(gtx.Ops))
 				}
 				r := gtx.Dp(2)
@@ -73,53 +76,76 @@ func (u *UI) name(gtx layout.Context) layout.Dimensions {
 		}))
 }
 
-// ---------- «⋮» ----------
-
-type choice struct {
-	name string
-	b    widget.Clickable
-	do   func()
-}
-
-func (u *UI) newMenu() []*choice {
-	return []*choice{
-		{name: "Настройки", do: func() { u.text.page = "settings" }},
-		{name: "Открыть папку с записями", do: u.openFolder},
-		{name: "Сайт AIDevance", do: func() {
-			if err := u.c.Open(Site); err != nil {
-				u.say(true, "Сайт не открылся: "+err.Error())
-			}
-		}},
-		{name: "Проверить обновления", do: func() {
-			if u.c.Updates != nil {
-				u.text.page, u.toUpdates = "settings", true
-				go u.c.Updates.Update()
-			}
-		}},
-		{name: "Закрыть программу", do: u.Quit},
+// mainMenu - «⋮».
+func (u *UI) mainMenu() []*choice {
+	tongue, l := "Language: Русский", "ru" // as in Pulsar Direct: each language is named in itself
+	if lang.Now() == "ru" {
+		tongue, l = "Язык: English", "en"
 	}
-}
-
-// menuOver the window, under the dots.
-func (u *UI) menuOver(gtx layout.Context) {
-	u.away.Layout(gtx, func(gtx layout.Context) layout.Dimensions { return layout.Dimensions{Size: gtx.Constraints.Max} })
-	w := gtx.Dp(250)
-	defer op.Offset(image.Pt(gtx.Dp(sideWidth-14)-w, gtx.Dp(48))).Push(gtx.Ops).Pop()
-	gtx.Constraints = layout.Constraints{Min: image.Pt(w, 0), Max: image.Pt(w, gtx.Constraints.Max.Y)}
-	box(gtx, colCard, colBorder, 4, func(gtx layout.Context) layout.Dimensions {
-		var in []layout.FlexChild
-		for _, c := range u.choices {
-			in = append(in, layout.Rigid(full(func(gtx layout.Context) layout.Dimensions {
-				return material.Clickable(gtx, &c.b, func(gtx layout.Context) layout.Dimensions {
-					return layout.Inset{Left: 12, Right: 12, Top: 9, Bottom: 9}.Layout(gtx, full(u.label(c.name, 15, colText, font.Normal)))
-				})
-			})))
-		}
-		return layout.Flex{Axis: layout.Vertical}.Layout(gtx, in...)
-	})
+	out := []*choice{
+		{name: T("Settings", "Настройки"), do: func() { u.text.page = "settings" }},
+	}
+	if u.c.Updates != nil {
+		out = append(out, &choice{name: u.UpdateName(), do: u.toUpdate})
+	}
+	return append(out, []*choice{
+		{name: T("Open the recordings folder", "Открыть папку с записями"), do: u.openFolder},
+		{name: tongue, do: func() { u.setLang(l) }},
+		{name: T("AIDevance website", "Сайт AIDevance"), do: func() {
+			if err := u.c.Open(Site()); err != nil {
+				u.say(true, T("The website did not open: ", "Сайт не открылся: ")+err.Error())
+			}
+		}},
+		{name: T("Close the program", "Закрыть программу"), do: u.Quit},
+	}...)
 }
 
 // ---------- what is recorded ----------
+
+// block - what belongs together, in a frame of its own with a small name over it.
+func (u *UI) block(gtx layout.Context, name string, rows ...layout.Widget) layout.Dimensions {
+	return box(gtx, colCard, colLine, 0, full(func(gtx layout.Context) layout.Dimensions {
+		return layout.Inset{Left: 8, Right: 12, Top: 7, Bottom: 5}.Layout(gtx, full(func(gtx layout.Context) layout.Dimensions {
+			in := []layout.FlexChild{layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return layout.Inset{Left: 4, Bottom: 2}.Layout(gtx, u.label(name, 12, colMuted, font.Normal))
+			})}
+			for _, w := range rows {
+				in = append(in, layout.Rigid(full(w)))
+			}
+			return layout.Flex{Axis: layout.Vertical}.Layout(gtx, in...)
+		}))
+	}))
+}
+
+const stateWidth = 108 // dp: what stands at the right of a tick, in one column in both blocks
+
+// ticked - a row of a block: the tick, its state at the right, and words under it when there is something to say.
+func (u *UI) ticked(gtx layout.Context, cb material.CheckBoxStyle, off bool, state layout.Widget, said string, c color.NRGBA) layout.Dimensions {
+	cb.TextSize, cb.Size = 15, 22
+	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+		layout.Rigid(full(func(gtx layout.Context) layout.Dimensions {
+			gtx.Constraints.Min.Y = gtx.Dp(34)
+			return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+				layout.Flexed(1, full(func(gtx layout.Context) layout.Dimensions {
+					gtx.Constraints.Min.Y = 0 // the tick and its name in one line
+					if off {
+						gtx = gtx.Disabled()
+					}
+					return cb.Layout(gtx)
+				})),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					gtx.Constraints.Max.X = gtx.Dp(stateWidth)
+					gtx.Constraints.Min = image.Pt(gtx.Constraints.Max.X, 0)
+					return state(gtx)
+				}))
+		})),
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			if said == "" {
+				return layout.Dimensions{}
+			}
+			return layout.Inset{Left: 31, Bottom: 5}.Layout(gtx, u.label(said, 12, c, font.Normal))
+		}))
+}
 
 func (u *UI) source(gtx layout.Context, k engine.Kind, s engine.Status) layout.Dimensions {
 	i := u.c.Engine.Look(k)
@@ -127,89 +153,105 @@ func (u *UI) source(gtx layout.Context, k engine.Kind, s engine.Status) layout.D
 	if !i.On {
 		u.level[k] = 0
 	}
-	name := "Микрофон"
+	name := T("Microphone", "Микрофон")
 	if k == engine.Computer {
-		name = "Звук компьютера"
+		name = T("Computer sound", "Звук компьютера")
 	}
 	said, c := u.words(k, i)
 	if !i.On {
 		said = "" // the tick says it
 		if u.tick[k].Value {
-			said = "Уровень виден, когда окно активно, и во время записи"
+			said = T("The level is shown while the window is active and while recording", "Уровень виден, когда окно активно, и во время записи")
 		}
 	}
-	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					if s.On {
-						gtx = gtx.Disabled()
-					}
-					gtx.Constraints.Min.X = gtx.Dp(190)
-					cb := material.CheckBox(u.th, &u.tick[k], name)
-					cb.TextSize, cb.Size, cb.IconColor = 15, 22, colAccent
-					return cb.Layout(gtx)
-				}),
-				layout.Flexed(1, full(func(gtx layout.Context) layout.Dimensions { return meter(gtx, u.level[k], colOK) })))
-		}),
-		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			if said == "" {
-				return layout.Dimensions{}
-			}
-			return layout.Inset{Left: 4}.Layout(gtx, u.label(said, 12, c, font.Normal))
-		}))
+	cb := material.CheckBox(u.th, &u.tick[k], name)
+	cb.IconColor = colAccent
+	return u.ticked(gtx, cb, s.On, func(gtx layout.Context) layout.Dimensions { return meter(gtx, u.level[k], colOK) }, said, c)
 }
 
-// textRow - whether a recording becomes a text, and in which language. It may be changed while recording.
-func (u *UI) textRow(gtx layout.Context) layout.Dimensions {
+// textBlock - speech to text: a row for each language with its state on a button. One language at a time, as a model knows
+// only its own; no tick - no text. It may be changed while recording. (The owner 24.12, agreed on a drawing.)
+func (u *UI) textBlock(gtx layout.Context) layout.Dimensions {
 	if u.c.Speech == nil {
 		return layout.Dimensions{}
 	}
+	var rows []layout.Widget
+	for _, l := range langs {
+		rows = append(rows, func(gtx layout.Context) layout.Dimensions { return u.langRow(gtx, l) })
+	}
+	return u.block(gtx, T("Transcription language", "На каком языке расшифровывать"), rows...)
+}
+
+func (u *UI) langRow(gtx layout.Context, l speech.Lang) layout.Dimensions {
 	u.mu.Lock()
-	ls, lang := u.ready(), u.text.lang
+	m := u.text.models[l]
+	here, loading, done, bad, on := m.here, m.cancel != nil, m.done, m.err, u.text.lang == l
 	u.mu.Unlock()
-	if len(ls) == 0 { // not set up yet: that is to be seen; afterwards the row is a quiet one
-		u.mu.Lock()
-		loading, done := false, 0.0
-		for _, l := range langs {
-			if m := u.text.models[l]; m.cancel != nil {
-				loading, done = true, m.done
-			}
-		}
-		u.mu.Unlock()
-		if loading {
-			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-				layout.Rigid(u.label("Скачивается модель речи: "+percent(done), 13, colAccent, font.Normal)), gap(4),
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions { return meter(gtx, min(done, 0.98), colAccent) }))
-		}
-		return u.button(gtx, &u.text.setup, "Включить голос в текст", colAccent, true)
+	state, ink, solid := T("Install", "Установить"), colWhite, true
+	switch {
+	case loading:
+		state, ink, solid = percent(done), colAccent, false
+	case on:
+		state, ink, solid = T("Selected", "Выбран"), colAccent, false
+	case here:
+		state, ink, solid = T("Select", "Выбрать"), colText, false
 	}
-	row := []layout.FlexChild{layout.Flexed(1, full(u.label("Текст", 14, colMuted, font.Normal)))}
-	for i, l := range append([]speech.Lang{none}, ls...) {
-		name := langName[l]
-		if l == none {
-			name = "Нет"
-		}
-		if i > 0 {
-			row = append(row, gap(4))
-		}
-		row = append(row, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return u.pill(gtx, u.text.pick[l], name, l == lang)
-		}))
+	u.text.use[l].Value = on
+	cb := material.CheckBox(u.th, u.text.use[l], langWord(l))
+	if cb.IconColor = colAccent; !here {
+		cb.IconColor = colEmpty
 	}
-	return layout.Flex{Alignment: layout.Middle}.Layout(gtx, row...)
+	return u.ticked(gtx, cb, false, func(gtx layout.Context) layout.Dimensions {
+		return u.plate(gtx, u.text.pick[l], state, ink, solid)
+	}, bad, colRed)
+}
+
+// plate - a button of the panel that says a state: solid - it is to be pressed, else white with a line around it.
+func (u *UI) plate(gtx layout.Context, b *widget.Clickable, s string, ink color.NRGBA, solid bool) layout.Dimensions {
+	return u.plain(gtx, b, s, 13, image.Pt(gtx.Constraints.Max.X, gtx.Dp(26)), ink, solid)
+}
+
+// act - a button as wide as its words: solid - the main one, else white with a line around it. All the buttons of the window
+// are so (the owner 24.12): words that are pressed do not hang in the air.
+func (u *UI) act(gtx layout.Context, b *widget.Clickable, s string, ink color.NRGBA, solid bool) layout.Dimensions {
+	m := op.Record(gtx.Ops)
+	wide := gtx
+	wide.Constraints.Min = image.Point{}
+	d := u.label(s, 14, ink, font.Normal)(wide)
+	m.Stop()
+	return u.plain(gtx, b, s, 14, image.Pt(d.Size.X+2*gtx.Dp(12), gtx.Dp(32)), ink, solid)
+}
+
+func (u *UI) plain(gtx layout.Context, b *widget.Clickable, s string, sp float32, size image.Point, ink color.NRGBA, solid bool) layout.Dimensions {
+	return b.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		all := image.Rectangle{Max: size}
+		edge, ground := ink, colCard
+		if ink == colText {
+			edge = colEmpty
+		}
+		if solid {
+			edge, ground = colAccent, colAccent
+		} else if b.Hovered() {
+			ground = colSide
+		}
+		r, px := size.Y/2, max(1, gtx.Dp(1))
+		paint.FillShape(gtx.Ops, edge, clip.UniformRRect(all, r).Op(gtx.Ops))
+		paint.FillShape(gtx.Ops, ground, clip.UniformRRect(all.Inset(px), r-px).Op(gtx.Ops))
+		gtx.Constraints = layout.Exact(size)
+		return layout.Center.Layout(gtx, u.label(s, sp, ink, font.Normal))
+	})
 }
 
 func (u *UI) buttons(gtx layout.Context, s engine.Status, busy bool) layout.Dimensions {
 	if !s.On {
-		return u.button(gtx, &u.rec, "Записать", colRed, !busy && (u.tick[0].Value || u.tick[1].Value))
+		return u.button(gtx, &u.rec, T("Record", "Записать"), colRed, !busy && (u.tick[0].Value || u.tick[1].Value))
 	}
-	state, c, pause := "●  Идёт запись", colRed, "Пауза"
+	state, c, pause := T("●  Recording", "●  Идёт запись"), colRed, T("Pause", "Пауза")
 	switch {
 	case s.Err != nil:
-		state = "Запись прервана"
+		state = T("Interrupted", "Запись прервана")
 	case s.Paused:
-		state, c, pause = "Пауза", colWarn, "Продолжить"
+		state, c, pause = T("Paused", "Пауза"), colWarn, T("Resume", "Продолжить")
 	}
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(full(func(gtx layout.Context) layout.Dimensions {
@@ -224,7 +266,7 @@ func (u *UI) buttons(gtx layout.Context, s engine.Status, busy bool) layout.Dime
 				})),
 				gap(8),
 				layout.Flexed(1, full(func(gtx layout.Context) layout.Dimensions {
-					return u.button(gtx, &u.rec, "Остановить", colRed, !busy)
+					return u.button(gtx, &u.rec, T("Stop", "Остановить"), colRed, !busy)
 				})))
 		})))
 }
@@ -237,19 +279,19 @@ func (u *UI) state(gtx layout.Context, s engine.Status) layout.Dimensions {
 		done = u.text.jobs[0].done
 	}
 	u.mu.Unlock()
-	said, c := "готово к записи", colOK
+	said, c := T("ready to record", "готово к записи"), colOK
 	switch {
 	case s.Err != nil:
-		said, c = "запись прервана", colRed
+		said, c = T("recording interrupted", "запись прервана"), colRed
 	case s.Paused:
-		said, c = "запись на паузе", colWarn
+		said, c = T("recording paused", "запись на паузе"), colWarn
 	case s.On:
-		said, c = "идёт запись", colRed
+		said, c = T("recording", "идёт запись"), colRed
 	case !u.tick[0].Value && !u.tick[1].Value:
-		said, c = "отметьте, что записывать", colMuted
+		said, c = T("tick what to record", "отметьте, что записывать"), colMuted
 	}
 	if jobs > 0 {
-		said += fmt.Sprintf(" · расшифровка %d %%", int(done*100))
+		said += F(" · making text, %d%%", " · расшифровка %d %%", int(done*100))
 	}
 	return u.label("●  "+said, 13, c, font.Normal)(gtx)
 }
@@ -258,7 +300,7 @@ func (u *UI) state(gtx layout.Context, s engine.Status) layout.Dimensions {
 
 func (u *UI) recordings(gtx layout.Context, files []file) layout.Dimensions {
 	if len(files) == 0 {
-		return layout.Inset{Left: 14, Right: 14}.Layout(gtx, u.label("Пока нет ни одной записи", 14, colMuted, font.Normal))
+		return layout.Inset{Left: 14, Right: 14}.Layout(gtx, u.label(T("No recordings yet", "Пока нет ни одной записи"), 14, colMuted, font.Normal))
 	}
 	u.mu.Lock()
 	work := map[string]*job{}
@@ -269,22 +311,22 @@ func (u *UI) recordings(gtx layout.Context, files []file) layout.Dimensions {
 	now := time.Now()
 	return material.List(u.th, &u.list).Layout(gtx, len(files), func(gtx layout.Context, i int) layout.Dimensions {
 		f := files[i]
-		b := u.rows[f.path]
-		if b == nil {
-			b = new(widget.Clickable)
-			u.rows[f.path] = b
+		r := u.rows[f.path]
+		if r == nil {
+			r = new(row)
+			u.rows[f.path] = r
 		}
 		mark, c := "", colOK
 		switch j := work[f.path]; {
 		case j != nil && j.cancel != nil:
-			mark, c = fmt.Sprintf("  ·  в текст… %d %%", int(j.done*100)), colAccent
+			mark, c = F("  ·  to text… %d%%", "  ·  в текст… %d %%", int(j.done*100)), colAccent
 		case j != nil:
-			mark, c = "  ·  ждёт очереди", colMuted
+			mark, c = T("  ·  waiting", "  ·  ждёт очереди"), colMuted
 		case f.text:
-			mark = "  ·  есть текст"
+			mark = T("  ·  has text", "  ·  есть текст")
 		}
-		return material.Clickable(gtx, b, func(gtx layout.Context) layout.Dimensions {
-			semantic.DescriptionOp("Запись " + f.name).Add(gtx.Ops)
+		return material.Clickable(gtx, &r.b, func(gtx layout.Context) layout.Dimensions {
+			semantic.DescriptionOp(T("Recording ", "Запись ") + f.name).Add(gtx.Ops)
 			rec := op.Record(gtx.Ops)
 			d := layout.Inset{Left: 14, Right: 14, Top: 8, Bottom: 8}.Layout(gtx, full(func(gtx layout.Context) layout.Dimensions {
 				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
@@ -299,20 +341,27 @@ func (u *UI) recordings(gtx layout.Context, files []file) layout.Dimensions {
 					}))
 			}))
 			call := rec.Stop()
-			if f.path == u.sel && u.text.page == "" {
-				paint.FillShape(gtx.Ops, colSelected, clip.Rect{Max: d.Size}.Op())
+			if f.path == u.sel && u.text.page == "" || u.pop != nil && u.pop.path == f.path {
+				shade(gtx, d.Size)
 			}
 			call.Add(gtx.Ops)
+			r.rightOf(gtx, d.Size)
 			return d
 		})
 	})
 }
 
-var months = []string{"января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"}
+var months = [2][]string{
+	{"January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"},
+	{"января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"},
+}
 
-// titleOf a recording - when it was: «Сегодня, 10:18», «24 декабря, 10:18»; a file named otherwise - its name.
+// titleOf a recording - when it was: «Today, 10:18», «24 December, 10:18»; a file named otherwise - its name.
 func titleOf(name string, now time.Time) string {
-	rest, ok := strings.CutPrefix(name, "Встреча ")
+	rest, ok := strings.CutPrefix(name, "Meeting ")
+	if !ok {
+		rest, ok = strings.CutPrefix(name, "Встреча ")
+	}
 	if !ok || len(rest) < 16 {
 		return name
 	}
@@ -321,12 +370,16 @@ func titleOf(name string, now time.Time) string {
 		return name
 	}
 	day := func(t time.Time) string { return t.Format("2006-01-02") }
-	date := fmt.Sprintf("%d %s", t.Day(), months[t.Month()-1])
+	names := months[0]
+	if lang.Now() == "ru" {
+		names = months[1]
+	}
+	date := fmt.Sprintf("%d %s", t.Day(), names[t.Month()-1])
 	switch {
 	case day(t) == day(now):
-		date = "Сегодня"
+		date = T("Today", "Сегодня")
 	case day(t) == day(now.AddDate(0, 0, -1)):
-		date = "Вчера"
+		date = T("Yesterday", "Вчера")
 	case t.Year() != now.Year():
 		date += fmt.Sprintf(" %d", t.Year())
 	}
@@ -335,14 +388,10 @@ func titleOf(name string, now time.Time) string {
 
 // pill - one of a few to choose from.
 func (u *UI) pill(gtx layout.Context, b *widget.Clickable, s string, on bool) layout.Dimensions {
-	st := material.Button(u.th, b, s)
-	st.Background, st.Color = colCard, colText
 	if on {
-		st.Background, st.Color = colAccent, colWhite
+		return u.act(gtx, b, s, colWhite, true)
 	}
-	st.TextSize, st.CornerRadius = 13, 14
-	st.Inset = layout.Inset{Left: 11, Right: 11, Top: 5, Bottom: 5}
-	return st.Layout(gtx)
+	return u.act(gtx, b, s, colAccent, false)
 }
 
 // button - a wide round one.
@@ -357,8 +406,5 @@ func (u *UI) button(gtx layout.Context, b *widget.Clickable, s string, ground co
 }
 
 func (u *UI) flat(gtx layout.Context, b *widget.Clickable, s string) layout.Dimensions {
-	st := material.Button(u.th, b, s)
-	st.Background, st.Color, st.TextSize = color.NRGBA{}, colAccent, unit.Sp(14)
-	st.CornerRadius, st.Inset = 6, layout.UniformInset(6)
-	return st.Layout(gtx)
+	return u.act(gtx, b, s, colAccent, false)
 }

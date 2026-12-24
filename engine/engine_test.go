@@ -266,7 +266,7 @@ func TestWriteFails(t *testing.T) {
 	if e.Status().Err == nil {
 		t.Error("nothing said about a file that is not written")
 	}
-	if _, _, err := e.Stop(); err == nil || !strings.Contains(err.Error(), "не пишется") {
+	if _, _, err := e.Stop(); err == nil || !strings.Contains(err.Error(), "cannot be written") {
 		t.Errorf("stop: %v", err)
 	}
 }

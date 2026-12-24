@@ -79,13 +79,12 @@ static void out_close(out *o) {
 import "C"
 
 import (
-	"errors"
-	"fmt"
 	"os"
 	"sync"
 	"time"
 	"unsafe"
 
+	"aidevance-recorder/lang"
 	"aidevance-recorder/oggopus"
 	"aidevance-recorder/opus"
 )
@@ -187,7 +186,7 @@ func (p *Player) run(path string, from time.Duration, stop <-chan struct{}) erro
 	var code C.int
 	o := C.out_open(&code)
 	if o == nil {
-		return fmt.Errorf("звук не включается (ошибка Windows %d)", int(code))
+		return lang.E("the sound does not start (Windows error %d)", "звук не включается (ошибка Windows %d)", int(code))
 	}
 	defer C.out_close(o)
 	place := func() {
@@ -220,7 +219,7 @@ func (p *Player) run(path string, from time.Duration, stop <-chan struct{}) erro
 		case 1:
 			pcm = append(pcm[:0], pcm[n:]...)
 		case -1:
-			return errors.New("устройство звука отключилось")
+			return lang.E("the sound device went away", "устройство звука отключилось")
 		}
 		place()
 	}

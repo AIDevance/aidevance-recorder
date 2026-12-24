@@ -18,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"aidevance-recorder/lang"
 )
 
 // Releases - latest.json names the version; its file is taken by that version's own path.
@@ -190,7 +192,7 @@ func (u *Updater) Check(ctx context.Context) error {
 	u.set(func(s *State) {
 		s.Checking, s.Err = false, ""
 		if err != nil {
-			s.Err, s.Asked = "GitHub сейчас не отвечает. Проверьте интернет и VPN.", false
+			s.Err, s.Asked = lang.T("GitHub does not answer now. Check the internet and the VPN.", "GitHub сейчас не отвечает. Проверьте интернет и VPN."), false
 			return
 		}
 		s.At = time.Now()
@@ -275,7 +277,7 @@ func (u *Updater) get() {
 	path, err := u.fetch(context.Background(), r)
 	u.set(func(s *State) {
 		if err != nil {
-			s.Phase, s.Err, s.Asked = Available, "Новая версия не скачалась: "+err.Error(), false
+			s.Phase, s.Err, s.Asked = Available, lang.T("The new version was not downloaded: ", "Новая версия не скачалась: ")+err.Error(), false
 			return
 		}
 		s.Phase = Ready
@@ -292,7 +294,7 @@ func (u *Updater) fetch(ctx context.Context, r Release) (string, error) {
 	path := filepath.Join(u.Dir, "AIDevance-Recorder-"+r.Version+".exe")
 	b, err := u.open(ctx, u.URL+"/download/v"+r.Version+"/"+r.File)
 	if err != nil {
-		return "", errors.New("GitHub не отвечает")
+		return "", lang.E("GitHub does not answer", "GitHub не отвечает")
 	}
 	defer b.Close()
 	part := path + ".part"
@@ -316,9 +318,9 @@ func (u *Updater) fetch(ctx context.Context, r Release) (string, error) {
 	}
 	switch {
 	case err != nil:
-		err = errors.New("связь прервалась")
+		err = lang.E("the connection broke", "связь прервалась")
 	case n != r.Size || hex.EncodeToString(h.Sum(nil)) != strings.ToLower(r.SHA256):
-		err = errors.New("файл не совпал с объявленным")
+		err = lang.E("the file is not the one announced", "файл не совпал с объявленным")
 	default:
 		err = os.Rename(part, path)
 	}
@@ -352,7 +354,7 @@ func (u *Updater) settle() {
 	u.set(func(*State) {})
 	if err := u.Install(path); err != nil {
 		u.set(func(s *State) {
-			s.Phase, s.Asked, s.Err = Available, false, "Новая версия не установилась: "+err.Error()
+			s.Phase, s.Asked, s.Err = Available, false, lang.T("The new version was not installed: ", "Новая версия не установилась: ")+err.Error()
 		})
 	}
 }

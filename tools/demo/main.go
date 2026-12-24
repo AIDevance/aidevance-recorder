@@ -1,4 +1,4 @@
-// Made-up recordings for the window's picture: go run ./tools/demo <folder>.
+// Made-up recordings for the window's picture: go run ./tools/demo <folder> [en].
 package main
 
 import (
@@ -16,17 +16,28 @@ const talk = "[0:00:04] Микрофон: Коллеги, добрый день.
 	"[0:01:55] Микрофон: Тогда так: длинную запись проверим завтра на вебинаре, инструкцию я возьму на себя. Срок — пятница.\n\n" +
 	"[0:02:20] Компьютер: Договорились. Я пришлю замечания по расшифровке до четверга.\n"
 
+const talkEN = "[0:00:04] Microphone: Good afternoon, everyone. Today we talk about the launch of the new meeting recorder.\n\n" +
+	"[0:00:21] Computer: Good afternoon. I have tried the first version. It records, and both sources are heard well.\n\n" +
+	"[0:00:48] Microphone: Great. What is left to do before the release?\n\n" +
+	"[0:01:12] Computer: Three things: test a long recording, look at the text on your computer and write a short guide.\n\n" +
+	"[0:01:55] Microphone: Then let us do it this way: tomorrow we test a long recording at the webinar, and I take the guide. The deadline is Friday.\n\n" +
+	"[0:02:20] Computer: Agreed. I will send my notes on the text by Thursday.\n"
+
 func main() {
 	dir := os.Args[1]
+	name, end, talk, short := "Встреча ", " — текст (русский).txt", talk, "Купить бумагу и позвонить в сервис.\n"
+	if len(os.Args) > 2 {
+		name, end, talk, short = "Meeting ", " — text (English).txt", talkEN, "Buy paper and call the service.\n"
+	}
 	for _, r := range []struct {
 		name string
 		sec  int64
 		text string
 	}{
 		{"2026-12-24 09-30-12", 1512, ""}, {"2026-12-23 19-00-22", 7441, talk}, {"2026-12-21 08-59", 8890, talk},
-		{"2026-12-18 16-05-40", 42, "Купить бумагу и позвонить в сервис.\n"}, {"2026-12-16 14-12", 2946, talk},
+		{"2026-12-18 16-05-40", 42, short}, {"2026-12-16 14-12", 2946, talk},
 	} {
-		p := filepath.Join(dir, "Встреча "+r.name)
+		p := filepath.Join(dir, name+r.name)
 		f, err := os.Create(p + ".ogg")
 		if err != nil {
 			panic(err)
@@ -46,7 +57,7 @@ func main() {
 		}
 		f.Close()
 		if r.text != "" {
-			if err := os.WriteFile(p+" — текст (русский).txt", []byte("\ufeff"+r.text), 0o644); err != nil {
+			if err := os.WriteFile(p+end, []byte("\ufeff"+r.text), 0o644); err != nil {
 				panic(err)
 			}
 		}

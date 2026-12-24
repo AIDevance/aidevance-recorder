@@ -6,10 +6,10 @@ package ui
 import (
 	"context"
 	"errors"
-	"fmt"
 	"image/color"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -39,12 +39,31 @@ type Speech interface {
 
 var (
 	langs    = []speech.Lang{speech.Russian, speech.English}
-	langName = map[speech.Lang]string{speech.Russian: "Русский", speech.English: "English"}
-	langFile = map[speech.Lang]string{speech.Russian: "русский", speech.English: "английский"}
-	langOf   = map[speech.Lang]string{speech.Russian: "русская", speech.English: "английская"}
+	langFile = map[speech.Lang][2]string{speech.Russian: {"Russian", "русский"}, speech.English: {"English", "английский"}}
 )
 
 const none speech.Lang = "" // no text
+
+// langWord - a language by its name; inLang - «in Russian».
+func langWord(l speech.Lang) string {
+	if l == speech.English {
+		return T("English", "Английский")
+	}
+	return T("Russian", "Русский")
+}
+
+func inLang(l speech.Lang) string {
+	if l == speech.English {
+		return T("in English", "на английском")
+	}
+	return T("in Russian", "на русском")
+}
+
+// textIn - a text of a recording in a language: what a button over the recording makes.
+type textIn struct {
+	path string
+	lang speech.Lang
+}
 
 // model - one language in the settings.
 type model struct {
@@ -55,6 +74,7 @@ type model struct {
 	size   int64
 	cancel context.CancelFunc // being downloaded
 	done   float64
+	want   bool // asked for in the panel: it is the one to use when it is here
 	err    string
 }
 
@@ -68,12 +88,12 @@ type job struct {
 
 type textState struct {
 	models  map[speech.Lang]*model
-	lang    speech.Lang // the text wanted after a recording
+	lang    speech.Lang                  // the text wanted after a recording; none - no text
+	use     map[speech.Lang]*widget.Bool // the ticks of the panel: the one of lang is on
 	pick    map[speech.Lang]*widget.Clickable
 	jobs    []*job
 	page    string // "" - a recording, "settings"
 	back    widget.Clickable
-	setup   widget.Clickable
 	scroll  widget.List       // of the text
 	set     widget.List       // of the settings
 	doc     *doc              // the text of the chosen recording
@@ -82,13 +102,13 @@ type textState struct {
 	open    widget.Clickable
 	again   widget.Clickable
 	copied  time.Time
-	toText  map[string]*widget.Clickable // the rows' buttons, by the recording
+	toText  map[textIn]*widget.Clickable
 	stopJob map[string]*widget.Clickable
 }
 
 func newTextState(c Config) textState {
-	t := textState{models: map[speech.Lang]*model{}, pick: map[speech.Lang]*widget.Clickable{none: {}}, lang: c.Lang,
-		toText: map[string]*widget.Clickable{}, stopJob: map[string]*widget.Clickable{}}
+	t := textState{models: map[speech.Lang]*model{}, pick: map[speech.Lang]*widget.Clickable{}, use: map[speech.Lang]*widget.Bool{}, lang: c.Lang,
+		toText: map[textIn]*widget.Clickable{}, stopJob: map[string]*widget.Clickable{}}
 	for _, l := range langs {
 		m := &model{}
 		if c.Speech != nil {
@@ -99,20 +119,21 @@ func newTextState(c Config) textState {
 		} else {
 			m.tick.Value = m.here // another program has brought it
 		}
-		t.models[l], t.pick[l] = m, &widget.Clickable{}
+		t.models[l], t.pick[l], t.use[l] = m, &widget.Clickable{}, &widget.Bool{}
 	}
 	t.scroll.Axis, t.set.Axis = layout.Vertical, layout.Vertical
 	return t
 }
 
 // ready - the languages that can be used now. Under mu.
-func (u *UI) ready() (out []speech.Lang) {
-	for _, l := range langs {
-		if m := u.text.models[l]; m.tick.Value && m.here {
-			out = append(out, l)
+// only - no other language is here: with another one here Â«noneÂ» is what the person wants.
+func (t *textState) only(l speech.Lang) bool {
+	for x, m := range t.models {
+		if x != l && m.here {
+			return false
 		}
 	}
-	return
+	return true
 }
 
 func (u *UI) canUse(l speech.Lang) bool {
@@ -171,12 +192,17 @@ func (u *UI) install(l speech.Lang) {
 		case err != nil:
 			m.err = err.Error()
 			m.tick.Value = false
-			defer u.tell("Модель не скачалась. " + m.err)
-		case u.text.lang == none: // the first language: it was downloaded to be used
+			defer u.tell(T("The model was not downloaded. ", "Модель не скачалась. ") + m.err)
+		case m.want || u.text.lang == none && u.text.only(l): // the first language, or the one asked for in the panel
 			u.text.lang = l
 		}
+		m.want = false
 		if err == nil {
-			defer u.tell("Модель скачана: " + langOf[l] + ". Записи будут превращаться в текст.")
+			said := T("The model is downloaded: Russian. Recordings will be turned into text.", "Модель скачана: русская. Записи будут превращаться в текст.")
+			if l == speech.English {
+				said = T("The model is downloaded: English. Recordings will be turned into text.", "Модель скачана: английская. Записи будут превращаться в текст.")
+			}
+			defer u.tell(said)
 		}
 		u.keep()
 		u.mu.Unlock()
@@ -199,7 +225,7 @@ func (u *UI) erase(l speech.Lang) {
 		u.mu.Lock()
 		m.err = ""
 		if err != nil {
-			m.err = "Не стёрто: " + err.Error()
+			m.err = T("Not erased: ", "Не стёрто: ") + err.Error()
 		} else {
 			m.tick.Value = false
 			u.keep()
@@ -211,19 +237,47 @@ func (u *UI) erase(l speech.Lang) {
 
 // ---------- the work ----------
 
+// textNames - how a text of a recording is called, by a window in English and by one in Russian.
+func textNames(recording string, l speech.Lang) [2]string {
+	base := strings.TrimSuffix(recording, filepath.Ext(recording))
+	return [2]string{base + " — text (" + langFile[l][0] + ").txt", base + " — текст (" + langFile[l][1] + ").txt"}
+}
+
 func textFile(recording string, l speech.Lang) string {
-	return strings.TrimSuffix(recording, filepath.Ext(recording)) + " — текст (" + langFile[l] + ").txt"
+	n := textNames(recording, l)
+	return T(n[0], n[1])
+}
+
+// textsOf a recording that are there, the newest first.
+func textsOf(recording string) (out []string) {
+	when := map[string]time.Time{}
+	for _, l := range langs {
+		for _, n := range textNames(recording, l) {
+			if st, err := os.Stat(n); err == nil {
+				out, when[n] = append(out, n), st.ModTime()
+			}
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return when[out[i]].After(when[out[j]]) })
+	return
 }
 
 // textOf - the text file a recording has, the newest; "" - none.
 func textOf(recording string) string {
-	best, when := "", time.Time{}
+	if l := textsOf(recording); len(l) > 0 {
+		return l[0]
+	}
+	return ""
+}
+
+// langOfText - the language of a text of ours; none - of another.
+func langOfText(recording, file string) speech.Lang {
 	for _, l := range langs {
-		if st, err := os.Stat(textFile(recording, l)); err == nil && st.ModTime().After(when) {
-			best, when = textFile(recording, l), st.ModTime()
+		if n := textNames(recording, l); file == n[0] || file == n[1] {
+			return l
 		}
 	}
-	return best
+	return none
 }
 
 // toText - a recording into the queue.
@@ -265,13 +319,13 @@ func (u *UI) work() {
 		switch {
 		case errors.Is(err, context.Canceled):
 		case err != nil:
-			u.say(true, "Текст не получился: "+err.Error()+". Запись «"+name+"» цела.")
+			u.say(true, F("No text: %v. The recording “%s” is whole.", "Текст не получился: %v. Запись «%s» цела.", err, name))
 		case j.auto && x.Dictation() && !u.c.Engine.Status().On:
 			u.choose(j.path) // a dictation: its text is what was wanted
-			u.tell("Текст готов: " + titleOf(name, time.Now()))
+			u.tell(T("The text is ready: ", "Текст готов: ") + titleOf(name, time.Now()))
 		default:
-			u.say(false, "Текст готов: "+titleOf(name, time.Now()))
-			u.tell("Текст готов: " + titleOf(name, time.Now()))
+			u.say(false, T("The text is ready: ", "Текст готов: ")+titleOf(name, time.Now()))
+			u.tell(T("The text is ready: ", "Текст готов: ") + titleOf(name, time.Now()))
 		}
 		u.scan()
 		u.redraw()
@@ -299,27 +353,96 @@ func (u *UI) transcribe(ctx context.Context, j *job) (x transcribe.Text, err err
 	if err := os.WriteFile(to+".part", []byte("\ufeff"+strings.ReplaceAll(x.String(), "\n", "\r\n")+"\r\n"), 0o644); err != nil {
 		return x, err
 	}
-	return x, os.Rename(to+".part", to)
+	if err := os.Rename(to+".part", to); err != nil {
+		return x, err
+	}
+	for _, n := range textNames(j.path, j.lang) { // the one before it, called in the other language
+		if n != to {
+			_ = os.Remove(n)
+		}
+	}
+	return x, nil
 }
 
-// wantText of a recording: in the only language there is, or the person is asked.
-func (u *UI) wantText(path string) {
+// makeText of a recording in a language the person has chosen there; a language that is not here yet is installed first, and
+// then its button makes the text. What is chosen in the panel, for the new recordings, stays.
+func (u *UI) makeText(path string, l speech.Lang) {
 	u.mu.Lock()
-	ls := u.ready()
-	u.mu.Unlock()
-	switch len(ls) {
-	case 0:
+	m := u.text.models[l]
+	here, loading := m.here, m.cancel != nil
+	if loading { // it can be stopped there
 		u.text.page = "settings"
-	case 1:
-		u.toText(path, ls[0], false)
-	default:
-		d := &dialog{title: "На каком языке запись?", text: "На другом языке модель напишет слова, которых никто не говорил."}
-		for _, l := range ls {
-			d.add(langName[l], colAccent, func() { u.toText(path, l, false) })
-		}
-		d.add("Отмена", colMuted, nil)
-		u.ask(d)
+	} else {
+		m.tick.Value = true
+		u.keep()
 	}
+	u.mu.Unlock()
+	switch {
+	case loading:
+	case here:
+		u.toText(path, l, false)
+	default:
+		go u.install(l)
+	}
+}
+
+// textButton - what the button of a language over a recording says; main - it is the one to be pressed.
+func (u *UI) textButton(l speech.Lang) (name string, main bool) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	m, here := u.text.models[l], 0
+	for _, x := range u.text.models {
+		if x.here {
+			here++
+		}
+	}
+	switch {
+	case m.cancel != nil:
+		return langWord(l) + ": " + percent(m.done), false
+	case !m.here && l == speech.English:
+		return T("Install English", "Установить английский"), here == 0
+	case !m.here:
+		return T("Install Russian", "Установить русский"), here == 0
+	}
+	return T("Transcribe ", "Расшифровать ") + inLang(l), here == 1 || u.text.lang == l
+}
+
+// textAgain - the language is always asked: a text is not begun in one that is not seen (the owner 24.12).
+func (u *UI) textAgain(d *doc) {
+	now := langOfText(d.recording, d.file)
+	q := &dialog{title: T("What language is the recording in?", "На каком языке запись?"),
+		text: T("The text is now ", "Сейчас текст ") + inLang(now) + T(". A new one in the same language takes its place.", ". Новый текст на этом же языке заменит его.")}
+	for _, l := range langs {
+		name, _ := u.textButton(l)
+		if u.mu.Lock(); u.text.models[l].here {
+			name = langWord(l)
+		}
+		u.mu.Unlock()
+		q.add(name, colAccent, func() { u.makeText(d.recording, l) })
+		q.buttons[len(q.buttons)-1].line = l != now
+	}
+	q.add(T("Cancel", "Отмена"), colMuted, nil)
+	u.ask(q)
+}
+
+// useLang - the tick of a language in the panel, or the button beside it: on, off, or installed first.
+func (u *UI) useLang(l speech.Lang) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	m := u.text.models[l]
+	switch {
+	case m.cancel != nil: // it comes already; it can be stopped there
+		u.text.page = "settings"
+		return
+	case !m.here:
+		m.tick.Value, m.want = true, true
+		defer func() { go u.install(l) }()
+	case u.text.lang == l:
+		u.text.lang = none
+	default:
+		m.tick.Value, u.text.lang = true, l
+	}
+	u.keep()
 }
 
 // ---------- what is pressed ----------
@@ -331,18 +454,13 @@ func (u *UI) updateText(gtx layout.Context) {
 		t.lang = none
 	}
 	u.mu.Unlock()
-	for l, b := range t.pick {
-		for b.Clicked(gtx) {
-			u.mu.Lock()
-			if l == none || u.canUse(l) {
-				t.lang = l
-				u.keep()
-			}
-			u.mu.Unlock()
+	for _, l := range langs {
+		if t.use[l].Update(gtx) {
+			u.useLang(l)
 		}
-	}
-	for t.setup.Clicked(gtx) {
-		t.page = "settings"
+		for t.pick[l].Clicked(gtx) {
+			u.useLang(l)
+		}
 	}
 	for t.back.Clicked(gtx) {
 		t.page = ""
@@ -366,16 +484,16 @@ func (u *UI) updateText(gtx layout.Context) {
 			u.mu.Unlock()
 		}
 		for m.erase.Clicked(gtx) {
-			d := &dialog{title: "Стереть модель с диска?",
-				text: "Расшифровка (" + langOf[l] + ") пропадёт во всех программах AIDevance на этом компьютере. Записи и готовые тексты останутся. Модель можно будет скачать снова."}
-			d.add("Стереть", colRed, func() { u.erase(l) })
-			d.add("Отмена", colMuted, nil)
+			d := &dialog{title: T("Erase the model from the disk?", "Стереть модель с диска?"),
+				text: T("It will be gone from all the programs of AIDevance on this computer. The recordings and the texts stay. The model can be downloaded again.", "Она пропадёт во всех программах AIDevance на этом компьютере. Записи и готовые тексты останутся. Модель можно будет скачать снова.")}
+			d.add(T("Erase", "Стереть"), colRed, func() { u.erase(l) })
+			d.add(T("Cancel", "Отмена"), colMuted, nil)
 			u.ask(d)
 		}
 	}
-	for path, b := range t.toText {
+	for k, b := range t.toText {
 		for b.Clicked(gtx) {
-			u.wantText(path)
+			u.makeText(k.path, k.lang)
 		}
 	}
 	for path, b := range t.stopJob {
@@ -400,7 +518,7 @@ func (u *UI) updateText(gtx layout.Context) {
 			continue
 		}
 		if err := u.c.Copy(d.raw); err != nil {
-			u.say(true, "Не скопировалось: "+err.Error())
+			u.say(true, T("Not copied: ", "Не скопировалось: ")+err.Error())
 		} else {
 			t.copied = time.Now()
 		}
@@ -410,45 +528,45 @@ func (u *UI) updateText(gtx layout.Context) {
 			continue
 		}
 		if err := u.c.Open(d.file); err != nil {
-			u.say(true, "Файл не открылся: "+err.Error())
+			u.say(true, T("The file did not open: ", "Файл не открылся: ")+err.Error())
 		}
 	}
 	for t.again.Clicked(gtx) {
 		if d != nil {
-			u.wantText(d.recording)
+			u.textAgain(d)
 		}
 	}
 }
 
 // ---------- what is drawn ----------
 
-func press(m map[string]*widget.Clickable, k string) *widget.Clickable {
+func press[K comparable](m map[K]*widget.Clickable, k K) *widget.Clickable {
 	if m[k] == nil {
 		m[k] = new(widget.Clickable)
 	}
 	return m[k]
 }
 
-func percent(v float64) string { return fmt.Sprintf("%d %%", int(v*100)) }
+func percent(v float64) string { return F("%d%%", "%d %%", int(v*100)) }
 
-func megabytes(n int64) string { return fmt.Sprintf("%d МБ", (n+999_999)/1_000_000) }
+func megabytes(n int64) string { return F("%d MB", "%d МБ", (n+999_999)/1_000_000) }
 
 func (u *UI) modelCard(gtx layout.Context, l speech.Lang) layout.Dimensions {
 	m := u.text.models[l]
 	u.mu.Lock()
 	here, size, loading, done, bad := m.here, m.size, m.cancel != nil, m.done, m.err
 	u.mu.Unlock()
-	name := map[speech.Lang]string{speech.Russian: "Русская расшифровка", speech.English: "Английская расшифровка"}[l]
-	said, c := "Галочка скачает модель: "+megabytes(size), colMuted
+	name := map[speech.Lang]string{speech.Russian: T("Russian speech to text", "Русская расшифровка"), speech.English: T("English speech to text", "Английская расшифровка")}[l]
+	said, c := T("The tick downloads the model: ", "Галочка скачает модель: ")+megabytes(size), colMuted
 	switch {
 	case loading:
-		said, c = fmt.Sprintf("Скачивается: %d %% из %s", int(done*100), megabytes(size)), colAccent
+		said, c = F("Downloading: %d%% of %s", "Скачивается: %d %% из %s", int(done*100), megabytes(size)), colAccent
 	case bad != "":
 		said, c = bad, colRed
 	case here && m.tick.Value:
-		said, c = "Готова к работе", colOK
+		said, c = T("Ready to use", "Готова к работе"), colOK
 	case here:
-		said = "Скачана, здесь выключена"
+		said = T("Downloaded, switched off here", "Скачана, здесь выключена")
 	}
 	return box(gtx, colCard, colBorder, 12, func(gtx layout.Context) layout.Dimensions {
 		gtx.Constraints.Min.X = gtx.Constraints.Max.X
@@ -468,12 +586,12 @@ func (u *UI) modelCard(gtx layout.Context, l speech.Lang) layout.Dimensions {
 			in = append(in, gap(6), layout.Rigid(func(gtx layout.Context) layout.Dimensions { return meter(gtx, min(done, 0.98), colAccent) }),
 				gap(4), layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					gtx.Constraints.Min.X = 0
-					return u.flat(gtx, &m.stop, "Отменить")
+					return u.flat(gtx, &m.stop, T("Cancel", "Отменить"))
 				}))
 		} else if here {
 			in = append(in, gap(4), layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				gtx.Constraints.Min.X = 0
-				return u.flat(gtx, &m.erase, "Стереть модель с диска")
+				return u.act(gtx, &m.erase, T("Erase the model from the disk", "Стереть модель с диска"), colRed, false)
 			}))
 		}
 		return layout.Flex{Axis: layout.Vertical}.Layout(gtx, in...)
@@ -491,6 +609,7 @@ type dialog struct {
 type answer struct {
 	name string
 	c    color.NRGBA
+	line bool // not the main one: white with a line around it
 	do   func()
 	b    widget.Clickable
 }
