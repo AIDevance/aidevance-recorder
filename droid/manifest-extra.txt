@@ -2,18 +2,38 @@
 	<uses-permission android:name="android.permission.RECORD_AUDIO"/>
 	<uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
 	<uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
+	<uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"/>
 	<uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
 	<uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+	<uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS"/>
 	<uses-permission android:name="android.permission.WAKE_LOCK"/>
 	<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29"/>
 	<uses-feature android:name="android.hardware.microphone" android:required="false"/>
 [application]
 		<service android:name="com.aidevance.recorder.RecorderService"
-			android:foregroundServiceType="microphone|specialUse"
+			android:foregroundServiceType="microphone|mediaProjection|specialUse"
 			android:exported="false">
 			<property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="speech to text of a recording, made on the phone itself"/>
 		</service>
 		<receiver android:name="com.aidevance.recorder.ActReceiver" android:exported="false"/>
+		<activity android:name="com.aidevance.recorder.SoundActivity"
+			android:theme="@android:style/Theme.Translucent.NoTitleBar"
+			android:excludeFromRecents="true"
+			android:exported="false"/>
+		<activity android:name="com.aidevance.recorder.TapActivity"
+			android:theme="@android:style/Theme.Translucent.NoTitleBar"
+			android:excludeFromRecents="true"
+			android:taskAffinity=""
+			android:exported="false"/>
+		<service android:name="com.aidevance.recorder.RecordTile"
+			android:icon="@android:drawable/ic_btn_speak_now"
+			android:label="AIDevance Recorder"
+			android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
+			android:exported="true">
+			<intent-filter>
+				<action android:name="android.service.quicksettings.action.QS_TILE"/>
+			</intent-filter>
+		</service>
 [application-tag]
 android:allowBackup="false"
 android:requestLegacyExternalStorage="true"

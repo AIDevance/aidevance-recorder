@@ -19,6 +19,17 @@ import (
 	"aidevance-recorder/speech"
 )
 
+// Trouble with a source of the recording that goes on, in a few words; "" - none.
+func (u *UI) Trouble() string {
+	names := [2]string{T("The microphone is not recorded", "Микрофон не пишется"), T("The phone's sound is not recorded", "Звук телефона не пишется")}
+	for k, name := range names {
+		if i := u.c.Engine.Look(engine.Kind(k)); i.On && i.Err != nil {
+			return name
+		}
+	}
+	return ""
+}
+
 // Working - the text being made now: of which language and how far it is; "" - none.
 func (u *UI) Working() (l speech.Lang, done float64) {
 	u.mu.Lock()
@@ -34,19 +45,6 @@ func Percent(v float64) string { return percent(v) }
 
 // InLang - «in Russian», for the notification.
 func InLang(l speech.Lang) string { return inLang(l) }
-
-// PressPause, PressStop - the buttons of the notification: the window may be closed, and is not needed for them.
-func (u *UI) PressPause() {
-	if s := u.c.Engine.Status(); s.On {
-		u.do(func() { u.c.Engine.Pause(!s.Paused) })
-	}
-}
-
-func (u *UI) PressStop() {
-	if u.c.Engine.Status().On {
-		u.do(func() { u.stop(true) })
-	}
-}
 
 func (u *UI) updatePhone(gtx layout.Context) {
 	if !u.c.Phone {
@@ -89,6 +87,7 @@ func (u *UI) updatePhone(gtx layout.Context) {
 		u.text.page = ""
 	default:
 		u.inside = false
+		u.moved()
 	}
 }
 
@@ -112,7 +111,7 @@ func (u *UI) phone(gtx layout.Context, s engine.Status, note string, bad, busy b
 			}))
 	default:
 		// the strip under the clock of the phone is the panel's too
-		paint.FillShape(gtx.Ops, colSide, clip.Rect{Min: image.Pt(-gtx.Constraints.Max.X, -gtx.Dp(200)), Max: gtx.Constraints.Max.Mul(2)}.Op())
+		paint.FillShape(gtx.Ops, colSide, beyond(gtx))
 		u.side(gtx, s, note, bad, busy, files)
 	}
 }
@@ -149,6 +148,24 @@ func (u *UI) opened() {
 func (u *UI) denied() bool {
 	err := u.c.Engine.Look(engine.Mic).Err
 	return u.c.Phone && err != nil && err == u.c.Denied
+}
+
+// Ground of the window, for the phone's bars.
+const Ground = "#eaf0f8" // colSide
+
+// beyond the window's own room: a phone draws it under its bars as well.
+func beyond(gtx layout.Context) clip.Op {
+	more := image.Pt(gtx.Dp(200), gtx.Dp(200))
+	return clip.Rect{Min: image.Point{}.Sub(more), Max: gtx.Constraints.Max.Add(more)}.Op()
+}
+
+// moved to another page: what was said on the one before is not said on this one; a trouble stays until it is hidden.
+func (u *UI) moved() {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if !u.bad {
+		u.note = ""
+	}
 }
 
 // thumb - a height for a mouse, or on a phone for a finger.

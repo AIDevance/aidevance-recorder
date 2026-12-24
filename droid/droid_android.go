@@ -81,6 +81,7 @@ static char *lastError(JNIEnv *env) {
 
 static const char *chars(JNIEnv *env, jstring s) { return (*env)->GetStringUTFChars(env, s, NULL); }
 static void letGo(JNIEnv *env, jstring s, const char *u) { (*env)->ReleaseStringUTFChars(env, s, u); }
+static void shorts(JNIEnv *env, jshortArray a, int n, jshort *to) { (*env)->GetShortArrayRegion(env, a, 0, n, to); }
 */
 import "C"
 
@@ -119,10 +120,25 @@ func Java_com_aidevance_recorder_Bridge_act(env *C.JNIEnv, _ C.jclass, s C.jstri
 	}
 	what := C.GoString(u)
 	C.letGo(env, s, u)
+	to := acts
+	if strings.HasPrefix(what, "sound-") {
+		to = sounds
+	}
 	select {
-	case acts <- what:
+	case to <- what:
 	default:
 	}
+}
+
+//export Java_com_aidevance_recorder_PhoneSound_got
+func Java_com_aidevance_recorder_PhoneSound_got(env *C.JNIEnv, _ C.jclass, a C.jshortArray, n C.jint, ns C.jlong) {
+	to := sink.Load()
+	if to == nil || n <= 0 {
+		return
+	}
+	b := make([]int16, int(n))
+	C.shorts(env, a, C.int(n), (*C.jshort)(unsafe.Pointer(&b[0])))
+	(*to)(b, time.Duration(ns))
 }
 
 // call Bridge.name(Context, arg): its answer and the words it left. window - the Context is the window's Activity.
@@ -215,6 +231,12 @@ func Work(title, text string, clock time.Duration, buttons ...Button) error {
 
 // Tell the person beside the window: a notification that goes when it is pressed.
 func Tell(words string) error { return do("tell", words, false) }
+
+// Untell - the window is open: what was told is seen there.
+func Untell() { _ = do("untell", "", false) }
+
+// Bars of the system above and below the window: of its colour, "#rrggbb".
+func Bars(color string) error { return do("bars", color, true) }
 
 // Rest - no work any more.
 func Rest() error { return do("work", "", false) }

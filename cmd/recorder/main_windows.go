@@ -119,6 +119,7 @@ func run(dir string, set settings, hidden bool, releases string, real, installed
 		SaveLang: func(l string) { save(func() { set.Window = l }) },
 		Speech:   models{store}, Lang: set.Text, Langs: set.Langs,
 		SaveText: func(l speech.Lang, on map[speech.Lang]bool) { save(func() { set.Text, set.Langs = l, on }) },
+		Now:      set.Now, SaveNow: func(on bool) { save(func() { set.Now = on }) },
 		Open: func(path string) error {
 			p, err := windows.UTF16PtrFromString(path)
 			if err != nil {

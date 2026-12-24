@@ -75,6 +75,7 @@ type Engine struct {
 	in    [kinds]*input // nil - off
 	src   [kinds]Source
 	rec   *recording
+	tap   func(packet []byte)
 }
 
 type recording struct {
@@ -90,6 +91,7 @@ type recording struct {
 	last    time.Duration // the last step
 	synced  time.Duration
 	err     error // it could not be written on (Л12)
+	tap     func(packet []byte)
 	stop    chan struct{}
 	done    chan struct{}
 }
@@ -174,6 +176,13 @@ func Name(t time.Time) string {
 	return lang.T("Meeting", "Встреча") + t.Format(" 2006-01-02 15-04-05.ogg")
 }
 
+// Tap - who is given the packets of the next recording as they are written, 20 ms each; nil - nobody. It must not wait.
+func (e *Engine) Tap(f func(packet []byte)) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.tap = f
+}
+
 // Start a recording of the sources that are on into a new file of dir.
 func (e *Engine) Start(dir string, now time.Time) error {
 	e.mu.Lock()
@@ -181,7 +190,7 @@ func (e *Engine) Start(dir string, now time.Time) error {
 	if e.rec != nil {
 		return lang.E("a recording is on already", "запись уже идёт")
 	}
-	r := &recording{stop: make(chan struct{}), done: make(chan struct{})}
+	r := &recording{tap: e.tap, stop: make(chan struct{}), done: make(chan struct{})}
 	for k := range kinds {
 		if e.in[k] != nil {
 			r.use = append(r.use, k)
@@ -203,7 +212,7 @@ func (e *Engine) Start(dir string, now time.Time) error {
 		return err
 	}
 	if r.enc, err = opus.NewEncoder(len(r.use), bitrate); err == nil {
-		what := map[int]string{1: lang.T("one track", "одна дорожка"), 2: lang.T("left - the microphone, right - the computer's sound", "слева микрофон, справа звук компьютера")}[len(r.use)]
+		what := map[int]string{1: lang.T("one track", "одна дорожка"), 2: lang.T("left - the microphone, right - the sound of the device itself", "слева микрофон, справа звук самого устройства")}[len(r.use)]
 		r.ogg, err = oggopus.NewWriter(r.f, rand.Uint32(), len(r.use), r.enc.Lookahead(), "AIDevance Recorder",
 			"ENCODER=AIDevance Recorder", "DATE="+now.Format(time.RFC3339), "DESCRIPTION="+what)
 	}
@@ -315,7 +324,13 @@ func (r *recording) code(pcm []float32) error {
 	if err != nil {
 		return err
 	}
-	return r.ogg.Packet(p, frame)
+	if err := r.ogg.Packet(p, frame); err != nil {
+		return err
+	}
+	if r.tap != nil {
+		r.tap(p)
+	}
+	return nil
 }
 
 // settle - what was said before this moment is waited for and written.

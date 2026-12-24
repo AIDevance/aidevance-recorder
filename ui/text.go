@@ -81,15 +81,20 @@ type model struct {
 type job struct {
 	path   string // the recording
 	lang   speech.Lang
-	auto   bool // by itself, after the recording
+	auto   bool      // by itself, after the recording
+	live   *liveText // it was being made while the recording went on; nil - from the file
 	done   float64
 	cancel context.CancelFunc // nil - waits its turn
 }
 
 type textState struct {
 	models  map[speech.Lang]*model
-	lang    speech.Lang                  // the text wanted after a recording; none - no text
-	use     map[speech.Lang]*widget.Bool // the ticks of the panel: the one of lang is on
+	lang    speech.Lang // the one recordings are made into text in; none - no model is here
+	which   widget.Enum // the same in the panel
+	now     bool        // the text comes while the recording goes on; else by its button only
+	nowTick widget.Bool
+	live    *liveText   // of the recording that goes on; nil - none
+	run     widget.List // its paragraphs, the last ones in sight
 	pick    map[speech.Lang]*widget.Clickable
 	jobs    []*job
 	page    string // "" - a recording, "settings"
@@ -107,7 +112,7 @@ type textState struct {
 }
 
 func newTextState(c Config) textState {
-	t := textState{models: map[speech.Lang]*model{}, pick: map[speech.Lang]*widget.Clickable{}, use: map[speech.Lang]*widget.Bool{}, lang: c.Lang,
+	t := textState{models: map[speech.Lang]*model{}, pick: map[speech.Lang]*widget.Clickable{}, lang: c.Lang, now: c.Now,
 		toText: map[textIn]*widget.Clickable{}, stopJob: map[string]*widget.Clickable{}}
 	for _, l := range langs {
 		m := &model{}
@@ -119,21 +124,11 @@ func newTextState(c Config) textState {
 		} else {
 			m.tick.Value = m.here // another program has brought it
 		}
-		t.models[l], t.pick[l], t.use[l] = m, &widget.Clickable{}, &widget.Bool{}
+		t.models[l], t.pick[l] = m, &widget.Clickable{}
 	}
-	t.scroll.Axis, t.set.Axis = layout.Vertical, layout.Vertical
+	t.scroll.Axis, t.set.Axis, t.run.Axis = layout.Vertical, layout.Vertical, layout.Vertical
+	t.run.ScrollToEnd = true
 	return t
-}
-
-// ready - the languages that can be used now. Under mu.
-// only - no other language is here: with another one here Â«noneÂ» is what the person wants.
-func (t *textState) only(l speech.Lang) bool {
-	for x, m := range t.models {
-		if x != l && m.here {
-			return false
-		}
-	}
-	return true
 }
 
 func (u *UI) canUse(l speech.Lang) bool {
@@ -193,14 +188,14 @@ func (u *UI) install(l speech.Lang) {
 			m.err = err.Error()
 			m.tick.Value = false
 			defer u.tell(T("The model was not downloaded. ", "Модель не скачалась. ") + m.err)
-		case m.want || u.text.lang == none && u.text.only(l): // the first language, or the one asked for in the panel
+		case m.want || u.text.lang == none: // the first language, or the one asked for in the panel
 			u.text.lang = l
 		}
 		m.want = false
 		if err == nil {
-			said := T("The model is downloaded: Russian. Recordings will be turned into text.", "Модель скачана: русская. Записи будут превращаться в текст.")
+			said := T("The model is downloaded: Russian. Recordings can be turned into text.", "Модель скачана: русская. Теперь записи можно расшифровывать.")
 			if l == speech.English {
-				said = T("The model is downloaded: English. Recordings will be turned into text.", "Модель скачана: английская. Записи будут превращаться в текст.")
+				said = T("The model is downloaded: English. Recordings can be turned into text.", "Модель скачана: английская. Теперь записи можно расшифровывать.")
 			}
 			defer u.tell(said)
 		}
@@ -281,15 +276,16 @@ func langOfText(recording, file string) speech.Lang {
 }
 
 // toText - a recording into the queue.
-func (u *UI) toText(path string, l speech.Lang, auto bool) {
+func (u *UI) toText(path string, l speech.Lang, auto bool, live *liveText) {
 	u.mu.Lock()
 	for _, j := range u.text.jobs {
 		if j.path == path {
 			u.mu.Unlock()
+			live.drop()
 			return
 		}
 	}
-	u.text.jobs = append(u.text.jobs, &job{path: path, lang: l, auto: auto})
+	u.text.jobs = append(u.text.jobs, &job{path: path, lang: l, auto: auto, live: live})
 	first := len(u.text.jobs) == 1
 	u.mu.Unlock()
 	if first {
@@ -333,16 +329,24 @@ func (u *UI) work() {
 }
 
 func (u *UI) transcribe(ctx context.Context, j *job) (x transcribe.Text, err error) {
-	v, err := u.c.Speech.Open(j.lang)
-	if err != nil {
-		return x, err
-	}
-	defer v.Close()
-	x, err = transcribe.File(ctx, j.path, v, transcribe.Workers(), func(p float64) {
+	far := func(p float64) {
 		u.mu.Lock()
 		j.done = p
 		u.mu.Unlock()
-	})
+	}
+	if j.live != nil {
+		if x, err = j.live.l.End(ctx, far); ctx.Err() != nil {
+			return x, ctx.Err()
+		}
+	}
+	if j.live == nil || err != nil { // from the file: the whole of it is there
+		var v Voice
+		if v, err = u.c.Speech.Open(j.lang); err != nil {
+			return x, err
+		}
+		defer v.Close()
+		x, err = transcribe.File(ctx, j.path, v, transcribe.Workers(), far)
+	}
 	if err != nil {
 		return x, err
 	}
@@ -380,7 +384,7 @@ func (u *UI) makeText(path string, l speech.Lang) {
 	switch {
 	case loading:
 	case here:
-		u.toText(path, l, false)
+		u.toText(path, l, false, nil)
 	default:
 		go u.install(l)
 	}
@@ -425,7 +429,7 @@ func (u *UI) textAgain(d *doc) {
 	u.ask(q)
 }
 
-// useLang - the tick of a language in the panel, or the button beside it: on, off, or installed first.
+// useLang - a language chosen in the panel, by its mark or the button beside it; one that is not here is installed first.
 func (u *UI) useLang(l speech.Lang) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
@@ -437,8 +441,6 @@ func (u *UI) useLang(l speech.Lang) {
 	case !m.here:
 		m.tick.Value, m.want = true, true
 		defer func() { go u.install(l) }()
-	case u.text.lang == l:
-		u.text.lang = none
 	default:
 		m.tick.Value, u.text.lang = true, l
 	}
@@ -453,11 +455,25 @@ func (u *UI) updateText(gtx layout.Context) {
 	if t.lang != none && !u.canUse(t.lang) && t.models[t.lang].cancel == nil { // erased or switched off
 		t.lang = none
 	}
-	u.mu.Unlock()
 	for _, l := range langs {
-		if t.use[l].Update(gtx) {
-			u.useLang(l)
+		if t.lang == none && u.canUse(l) {
+			t.lang = l
+			u.keep()
 		}
+	}
+	u.mu.Unlock()
+	if t.which.Update(gtx) {
+		u.useLang(speech.Lang(t.which.Value))
+	}
+	if t.nowTick.Update(gtx) {
+		u.mu.Lock()
+		t.now = t.nowTick.Value
+		u.mu.Unlock()
+		if u.c.SaveNow != nil {
+			u.c.SaveNow(t.now)
+		}
+	}
+	for _, l := range langs {
 		for t.pick[l].Clicked(gtx) {
 			u.useLang(l)
 		}

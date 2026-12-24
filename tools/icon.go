@@ -1,7 +1,7 @@
 //go:build ignore
 
 // The icon: an orange microphone on AIDevance's black tile -> brand/recorder.ico and brand/recorder-512.png; for the tray
-// the same on red while a recording is on (brand/recording.ico), a pause on amber (brand/paused.ico).
+// the microphone is green while a recording is on (brand/recording.ico; the owner 24.12), a pause on amber (brand/paused.ico).
 // go run tools/icon.go
 package main
 
@@ -29,7 +29,7 @@ type look struct {
 
 var (
 	plain     = look{[3]float64{0x0b, 0x0b, 0x0b}, [3]float64{0xff, 0x86, 0}, false}
-	recording = look{[3]float64{0xd3, 0x1b, 0x1b}, [3]float64{0xff, 0xff, 0xff}, false}
+	recording = look{[3]float64{0x0b, 0x0b, 0x0b}, [3]float64{0x2f, 0xd6, 0x5a}, false}
 	paused    = look{[3]float64{0xff, 0xb3, 0}, [3]float64{0x0b, 0x0b, 0x0b}, true}
 )
 

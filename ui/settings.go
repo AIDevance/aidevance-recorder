@@ -78,9 +78,9 @@ func (u *UI) settings(gtx layout.Context) layout.Dimensions {
 		in[3] = u.label(u.called(u.where()), 14, colText, font.Normal)
 	}
 	if u.c.Speech != nil {
-		said := T("After a meeting or a dictation the program writes the text by itself. The sound is not sent anywhere: the text is made on this computer.", "После записи встречи или диктовки программа сама напишет текст. Звук никуда не отправляется: расшифровка идёт на этом компьютере.")
+		said := T("The text is made when you press the button over a recording, or at once, with the tick “Transcribe at once”. The sound is not sent anywhere: the text is made on this computer.", "Текст делается кнопкой в самой записи или сразу, если стоит галочка «Расшифровывать сразу». Звук никуда не отправляется: расшифровка идёт на этом компьютере.")
 		if u.c.Phone {
-			said = T("After a meeting or a dictation the program writes the text by itself. The sound is not sent anywhere: the text is made on the phone itself.", "После записи встречи или диктовки программа сама напишет текст. Звук никуда не отправляется: расшифровка идёт на самом телефоне.")
+			said = T("The text is made when you press the button over a recording, or at once, with the tick “Transcribe at once”. The sound is not sent anywhere: the text is made on the phone itself.", "Текст делается кнопкой в самой записи или сразу, если стоит галочка «Расшифровывать сразу». Звук никуда не отправляется: расшифровка идёт на самом телефоне.")
 		}
 		in = append(in, head(T("Speech to text", "Расшифровка в текст")),
 			u.label(said, 14, colText, font.Normal))

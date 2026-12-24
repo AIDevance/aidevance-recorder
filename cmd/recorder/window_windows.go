@@ -78,11 +78,14 @@ func trayMenu(u *ui.UI, w *window) []tray.Item {
 	on, paused, long := u.Recording()
 	items := []tray.Item{{Text: lang.T("Open ", "Открыть ") + ui.Title + " " + version, Bold: true, Do: w.show}}
 	if on {
-		what := lang.T("Recording: ", "Идёт запись: ")
+		what, pause := lang.T("Recording: ", "Идёт запись: "), lang.T("Pause", "Пауза")
 		if paused {
-			what = lang.T("Recording paused: ", "Запись на паузе: ")
+			what, pause = lang.T("Recording paused: ", "Запись на паузе: "), lang.T("Resume", "Продолжить")
 		}
-		items = append(items, tray.Item{Text: what + ui.Clock(long), Off: true})
+		items = append(items, tray.Item{}, tray.Item{Text: what + ui.Clock(long), Off: true}, tray.Item{Text: pause, Do: u.PressPause},
+			tray.Item{Text: lang.T("Stop recording", "Остановить запись"), Do: u.PressStop})
+	} else { // the window stays where it is (the owner 24.12)
+		items = append(items, tray.Item{}, tray.Item{Text: lang.T("Start recording", "Начать запись"), Do: u.PressRecord})
 	}
 	items = append(items, tray.Item{})
 	for _, l := range u.LangStates() {

@@ -66,12 +66,15 @@ type Config struct {
 	Lang          speech.Lang                           // the text wanted after a recording
 	Langs         map[speech.Lang]bool                  // the ticks of the languages; no entry - the person has not chosen
 	SaveText      func(lang speech.Lang, on map[speech.Lang]bool)
+	Now           bool // the text is made while the recording goes on; else by its button only
+	SaveNow       func(bool)
 	Hidden        bool              // in the tray: there is no window until it is shown
 	View          func(event.Event) // the window's handle came
 	Updates       Updates           // new versions; nil - not in this program
 	SaveAuto      func(bool)
-	Phone         bool   // a phone: one page at a time, only the microphone, what is deleted is gone
-	Allow         func() // the system's question about the microphone
+	Phone         bool         // a phone: one page at a time, and what is deleted is gone
+	Allow         func()       // the system's question about the microphone
+	Grant         func() error // the system's yes to the sound of other programs, before every recording of it; waits. nil - not needed
 }
 
 var (
@@ -114,6 +117,8 @@ type UI struct {
 	once         sync.Once
 
 	tick       [2]widget.Bool
+	want       [2]atomic.Bool // the same, for those who do not draw: the tray, a phone's shade
+	starting   atomic.Bool    // a recording is about to begin: the sources are not touched
 	rec, pause widget.Clickable
 	folder     widget.Clickable
 	site       widget.Clickable
@@ -163,7 +168,9 @@ func New(c Config) *UI {
 	}
 	u.redraw, u.shut = func() { u.w.Load().Invalidate() }, func() { u.w.Load().Perform(system.ActionClose) }
 	u.tick[0].Value, u.tick[1].Value = c.Mic, c.Computer
-	u.front.Store(!c.Hidden)
+	u.want[0].Store(c.Mic)
+	u.want[1].Store(c.Computer)
+	u.front.Store(!c.Hidden && !c.Phone)
 	u.text = newTextState(c)
 	u.dir = c.Folder
 	if c.Updates != nil {
@@ -300,9 +307,7 @@ func (u *UI) Run() {
 		return
 	}
 	w := u.w.Load()
-	if u.c.Phone {
-		w.Option(app.StatusColor(colSide), app.NavigationColor(colSide))
-	} else {
+	if !u.c.Phone {
 		w.Option(app.Title(u.windowTitle(engine.Status{})), app.Size(unit.Dp(1060), unit.Dp(680)), app.MinSize(unit.Dp(760), unit.Dp(540)))
 	}
 	done := make(chan struct{})
@@ -367,10 +372,13 @@ func (u *UI) Run() {
 	}
 }
 
-// hush the microphone that was open only to show its level.
+// hush the sources that were open only to show their level.
 func (u *UI) hush() {
-	if !u.c.Engine.Status().On {
-		u.c.Engine.Listen(engine.Mic, false)
+	if u.c.Engine.Status().On || u.starting.Load() {
+		return
+	}
+	for k := range u.want {
+		u.c.Engine.Listen(engine.Kind(k), false)
 	}
 }
 
@@ -419,25 +427,95 @@ func (u *UI) do(what func()) {
 	}()
 }
 
+// begin the recording of what is ticked. The window may be closed or behind the others: what goes wrong is told there too.
+func (u *UI) begin() {
+	u.do(func() {
+		if u.c.Engine.Status().On {
+			return
+		}
+		fail := func(err error) {
+			s := T("The recording did not start: ", "Запись не началась: ") + err.Error()
+			u.say(true, s)
+			u.tell(s)
+		}
+		u.starting.Store(true)
+		defer u.starting.Store(false)
+		if u.want[engine.Computer].Load() && u.c.Grant != nil {
+			if err := u.c.Grant(); err != nil {
+				fail(err)
+				return
+			}
+		}
+		n := 0
+		for k := range u.want {
+			if u.c.Engine.Listen(engine.Kind(k), u.want[k].Load()); u.want[k].Load() {
+				n++
+			}
+		}
+		live := u.liveText(n)
+		if err := u.c.Engine.Start(u.where(), time.Now()); err != nil {
+			live.drop()
+			fail(err)
+			return
+		}
+		u.liveBegun(live)
+		u.c.Recording(true)
+		u.say(false, "")
+	})
+}
+
+// PressRecord, PressPause, PressStop - from the icon beside the clock, from a phone's shade: the window is not needed for them.
+func (u *UI) PressRecord() {
+	if u.want[0].Load() || u.want[1].Load() {
+		u.begin()
+		return
+	}
+	u.say(true, T("Tick what to record.", "Отметьте, что записывать."))
+	if u.c.Show != nil {
+		u.c.Show()
+	}
+}
+
+func (u *UI) PressPause() {
+	if s := u.c.Engine.Status(); s.On {
+		u.do(func() { u.c.Engine.Pause(!s.Paused) })
+	}
+}
+
+func (u *UI) PressStop() {
+	if u.c.Engine.Status().On {
+		u.do(func() { u.stop(true) })
+	}
+}
+
 // stop the recording; text - it is turned into text if a language is chosen.
 func (u *UI) stop(text bool) (ok bool) {
 	path, d, err := u.c.Engine.Stop()
 	u.c.Recording(false)
+	live := u.liveOver()
+	if !u.front.Load() { // no frame may come to do it
+		u.hush()
+	}
 	if path != "" {
 		defer u.opened()
 		defer u.choose(path)
 	}
 	name := strings.TrimSuffix(filepath.Base(path), ".ogg")
 	if err != nil {
+		live.drop()
 		u.say(true, F("The recording stopped with an error: %v. What was recorded before it is in the file “%s”.", "Запись остановлена с ошибкой: %v. Записанное до ошибки осталось в файле «%s».", err, name))
 	} else {
 		u.say(false, F("Saved: %s, %s", "Сохранено: %s, %s", name, Clock(d)))
 		u.mu.Lock()
 		l := u.text.lang
-		text = text && l != "" && u.canUse(l)
+		text = text && u.text.now && u.canUse(l)
 		u.mu.Unlock()
+		if live != nil && (!text || live.lang != l) { // changed while it was recorded
+			live.drop()
+			live = nil
+		}
 		if text {
-			u.toText(path, l, true)
+			u.toText(path, l, true, live)
 		}
 	}
 	u.scan()
@@ -447,7 +525,7 @@ func (u *UI) stop(text bool) (ok bool) {
 // listen to the ticked sources: always while recording, else while the window is the active one (Л4) - Windows spends
 // much of a processor core on a microphone that is open.
 func (u *UI) listen(s engine.Status) {
-	if s.On {
+	if s.On || u.starting.Load() {
 		u.calm.Store(false)
 		return
 	}
@@ -458,7 +536,11 @@ func (u *UI) listen(s engine.Status) {
 	}
 	u.calm.Store(!on && !playing)
 	for k := range u.tick {
-		u.c.Engine.Listen(engine.Kind(k), on && u.tick[k].Value)
+		of := on && u.tick[k].Value
+		if u.c.Phone && engine.Kind(k) == engine.Computer { // Android gives it for a recording only, with its question each time
+			of = false
+		}
+		u.c.Engine.Listen(engine.Kind(k), of)
 	}
 }
 
@@ -476,6 +558,7 @@ func (u *UI) update(gtx layout.Context, s engine.Status) {
 				u.tick[k].Value = !u.tick[k].Value
 				continue
 			}
+			u.want[k].Store(u.tick[k].Value)
 			u.c.Save(u.tick[0].Value, u.tick[1].Value)
 		}
 	}
@@ -486,17 +569,7 @@ func (u *UI) update(gtx layout.Context, s engine.Status) {
 		} else if u.denied() { // nothing to record with yet
 			u.c.Allow()
 		} else if u.tick[0].Value || u.tick[1].Value {
-			for k := range u.tick { // whatever the window is now
-				u.c.Engine.Listen(engine.Kind(k), u.tick[k].Value)
-			}
-			u.do(func() {
-				if err := u.c.Engine.Start(u.where(), time.Now()); err != nil {
-					u.say(true, T("The recording did not start: ", "Запись не началась: ")+err.Error())
-					return
-				}
-				u.c.Recording(true)
-				u.say(false, "")
-			})
+			u.begin()
 		}
 	}
 	for u.pause.Clicked(gtx) {
@@ -603,7 +676,8 @@ func (u *UI) scan() {
 	for _, f := range fs {
 		there = there || f.path == u.sel
 	}
-	if !there { // at the start, or it was erased or lies in another folder
+	there = there || u.text.live != nil && u.text.live.path == u.sel // still being recorded
+	if !there {                                                      // at the start, or it was erased or lies in another folder
 		u.sel, u.text.doc = "", nil
 		if len(fs) > 0 {
 			u.sel = fs[0].path
@@ -704,6 +778,10 @@ func (u *UI) words(k engine.Kind, i engine.Info) (string, color.NRGBA) {
 		return T("The phone does not let the program hear", "Телефон не даёт программе микрофон"), colRed
 	case u.c.Phone && mic && i.Dead > 5*time.Second:
 		return T("Silence. During a call the phone gives the microphone to the call only", "Тишина. Во время звонка телефон отдаёт микрофон только звонку"), colWarn
+	case u.c.Phone && !mic && i.Err != nil:
+		return T("Phone sound: ", "Звук телефона: ") + i.Err.Error(), colRed
+	case u.c.Phone && !mic && (!i.Heard || i.Silent > 3*time.Second):
+		return T("Quiet: nothing is playing, or that program does not let its sound be recorded", "Тихо: ничего не играет, или та программа не даёт записывать свой звук"), colMuted
 	case i.Err != nil && u.c.Denied != nil && i.Err == u.c.Denied && mic:
 		return T("No access. Turn it on: Windows Settings → Privacy → Microphone", "Нет доступа. Включите: Параметры Windows → Конфиденциальность → Микрофон"), colRed
 	case i.Err != nil && mic:
@@ -778,7 +856,7 @@ func about(f file) string {
 // question over the window, one at a time.
 func (u *UI) question(gtx layout.Context, d *dialog) {
 	u.scrim.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		paint.Fill(gtx.Ops, colScrim)
+		paint.FillShape(gtx.Ops, colScrim, beyond(gtx)) // under the phone's own bars too
 		return layout.Dimensions{Size: gtx.Constraints.Max}
 	})
 	layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {

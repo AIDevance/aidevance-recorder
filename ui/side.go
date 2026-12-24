@@ -33,22 +33,24 @@ func (u *UI) side(gtx layout.Context, s engine.Status, note string, bad, busy bo
 			return layout.Inset{Left: 14, Right: 14}.Layout(gtx, full(w))
 		})
 	}
-	sources := []layout.Widget{func(gtx layout.Context) layout.Dimensions { return u.source(gtx, engine.Mic, s) }}
-	if !u.c.Phone {
-		sources = append(sources, func(gtx layout.Context) layout.Dimensions { return u.source(gtx, engine.Computer, s) })
-	}
 	return layout.Inset{Top: 10, Bottom: 8}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 			pad(u.name), pad(u.newVersion), gap(8),
 			pad(func(gtx layout.Context) layout.Dimensions {
 				return u.block(gtx, T("What to record", "Что записывать"),
-					sources...)
+					func(gtx layout.Context) layout.Dimensions { return u.source(gtx, engine.Mic, s) },
+					func(gtx layout.Context) layout.Dimensions { return u.source(gtx, engine.Computer, s) })
 			}), gap(8),
 			pad(u.textBlock), gap(10),
 			pad(func(gtx layout.Context) layout.Dimensions { return u.buttons(gtx, s, busy) }),
 			pad(func(gtx layout.Context) layout.Dimensions { return u.said(gtx, note, bad) }),
 			gap(10),
-			layout.Flexed(1, full(func(gtx layout.Context) layout.Dimensions { return u.recordings(gtx, files) })),
+			layout.Flexed(1, full(func(gtx layout.Context) layout.Dimensions {
+				if lv := u.liveNow(); u.c.Phone && lv != nil { // the words take the place of the list
+					return u.liveWords(gtx, lv)
+				}
+				return u.recordings(gtx, files)
+			})),
 			gap(6),
 			pad(func(gtx layout.Context) layout.Dimensions { return u.state(gtx, s) }),
 		)
@@ -128,8 +130,7 @@ func (u *UI) block(gtx layout.Context, name string, rows ...layout.Widget) layou
 const stateWidth = 108 // dp: what stands at the right of a tick, in one column in both blocks
 
 // ticked - a row of a block: the tick, its state at the right, and words under it when there is something to say.
-func (u *UI) ticked(gtx layout.Context, cb material.CheckBoxStyle, off bool, state layout.Widget, said string, c color.NRGBA) layout.Dimensions {
-	cb.TextSize, cb.Size = 15, 22
+func (u *UI) ticked(gtx layout.Context, mark layout.Widget, off bool, state layout.Widget, said string, c color.NRGBA) layout.Dimensions {
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(full(func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints.Min.Y = gtx.Dp(u.thumb(34, 44))
@@ -139,9 +140,12 @@ func (u *UI) ticked(gtx layout.Context, cb material.CheckBoxStyle, off bool, sta
 					if off {
 						gtx = gtx.Disabled()
 					}
-					return cb.Layout(gtx)
+					return mark(gtx)
 				})),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					if state == nil {
+						return layout.Dimensions{}
+					}
 					gtx.Constraints.Max.X = gtx.Dp(stateWidth)
 					gtx.Constraints.Min = image.Pt(gtx.Constraints.Max.X, 0)
 					return state(gtx)
@@ -164,26 +168,33 @@ func (u *UI) source(gtx layout.Context, k engine.Kind, s engine.Status) layout.D
 	name := T("Microphone", "Микрофон")
 	if k == engine.Computer {
 		name = T("Computer sound", "Звук компьютера")
+		if u.c.Phone {
+			name = T("Phone sound", "Звук телефона")
+		}
 	}
 	said, c := u.words(k, i)
 	if !i.On {
 		said = "" // the tick says it
 		if u.tick[k].Value {
 			said = T("The level is shown while the window is active and while recording", "Уровень виден, когда окно активно, и во время записи")
+			if u.c.Phone && k == engine.Computer {
+				said = T("Videos, music and other programs. Android asks for leave before the recording", "Видео, музыка, другие программы. Перед записью Android спросит разрешение")
+			}
 		}
 	}
 	cb := material.CheckBox(u.th, &u.tick[k], name)
-	cb.IconColor = colAccent
-	if u.denied() {
-		return u.ticked(gtx, cb, s.On, func(gtx layout.Context) layout.Dimensions {
+	cb.IconColor, cb.TextSize, cb.Size = colAccent, 15, 22
+	if k == engine.Mic && u.denied() {
+		return u.ticked(gtx, cb.Layout, s.On, func(gtx layout.Context) layout.Dimensions {
 			return u.plate(gtx, &u.allow, T("Allow", "Разрешить"), colWhite, true)
 		}, said, c)
 	}
-	return u.ticked(gtx, cb, s.On, func(gtx layout.Context) layout.Dimensions { return meter(gtx, u.level[k], colOK) }, said, c)
+	return u.ticked(gtx, cb.Layout, s.On, func(gtx layout.Context) layout.Dimensions { return meter(gtx, u.level[k], colOK) }, said, c)
 }
 
-// textBlock - speech to text: a row for each language with its state on a button. One language at a time, as a model knows
-// only its own; no tick - no text. It may be changed while recording. (The owner 24.12, agreed on a drawing.)
+// textBlock - speech to text: the language of the recordings, one of those that are here - a model knows only its own - with its
+// state on a button; and whether the text comes while the recording goes on, or only when its button is pressed. (The owner
+// 24.12, agreed on drawings.)
 func (u *UI) textBlock(gtx layout.Context) layout.Dimensions {
 	if u.c.Speech == nil {
 		return layout.Dimensions{}
@@ -192,7 +203,7 @@ func (u *UI) textBlock(gtx layout.Context) layout.Dimensions {
 	for _, l := range langs {
 		rows = append(rows, func(gtx layout.Context) layout.Dimensions { return u.langRow(gtx, l) })
 	}
-	return u.block(gtx, T("Transcription language", "На каком языке расшифровывать"), rows...)
+	return u.block(gtx, T("Transcription", "Расшифровка"), append(rows, u.nowRow)...)
 }
 
 func (u *UI) langRow(gtx layout.Context, l speech.Lang) layout.Dimensions {
@@ -209,14 +220,38 @@ func (u *UI) langRow(gtx layout.Context, l speech.Lang) layout.Dimensions {
 	case here:
 		state, ink, solid = T("Select", "Выбрать"), colText, false
 	}
-	u.text.use[l].Value = on
-	cb := material.CheckBox(u.th, u.text.use[l], langWord(l))
-	if cb.IconColor = colAccent; !here {
-		cb.IconColor = colEmpty
+	if on {
+		u.text.which.Value = string(l)
+	} else if u.text.which.Value == string(l) {
+		u.text.which.Value = ""
 	}
-	return u.ticked(gtx, cb, false, func(gtx layout.Context) layout.Dimensions {
+	rb := material.RadioButton(u.th, &u.text.which, string(l), langWord(l))
+	rb.TextSize, rb.Size = 15, 22
+	if rb.IconColor = colAccent; !here {
+		rb.IconColor = colEmpty
+	}
+	return u.ticked(gtx, rb.Layout, false, func(gtx layout.Context) layout.Dimensions {
 		return u.plate(gtx, u.text.pick[l], state, ink, solid)
 	}, bad, colRed)
+}
+
+func (u *UI) nowRow(gtx layout.Context) layout.Dimensions {
+	u.mu.Lock()
+	now, live, lang := u.text.now, u.text.live != nil, u.text.lang
+	u.mu.Unlock()
+	u.text.nowTick.Value = now
+	cb := material.CheckBox(u.th, &u.text.nowTick, T("Transcribe at once", "Расшифровывать сразу"))
+	cb.IconColor, cb.TextSize, cb.Size = colAccent, 15, 22
+	said := ""
+	switch {
+	case now && lang == none:
+		said = T("Install a language first", "Сначала установите язык")
+	case now && !live && u.c.Engine.Status().On:
+		said = T("The text of this recording will come after the stop", "У этой записи текст появится после остановки")
+	case now:
+		said = T("The text appears while recording", "Текст появляется по ходу записи")
+	}
+	return u.ticked(gtx, cb.Layout, false, nil, said, colMuted)
 }
 
 // plate - a button of the panel that says a state: solid - it is to be pressed, else white with a line around it.

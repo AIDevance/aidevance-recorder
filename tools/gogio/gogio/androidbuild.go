@@ -705,10 +705,11 @@ func signAPK(tmpDir string, apkFile string, tools *androidTools, bi *buildInfo) 
 		}
 	}
 
+	os.Setenv("GOGIO_SIGNPASS", bi.password) // AIDevance Recorder: a command line is seen by everybody on the computer
 	_, err := runCmd(exec.Command(
 		filepath.Join(tools.buildtools, "apksigner"),
 		"sign",
-		"--ks-pass", "pass:"+bi.password,
+		"--ks-pass", "env:GOGIO_SIGNPASS",
 		"--ks", bi.key,
 		apkFile,
 	))

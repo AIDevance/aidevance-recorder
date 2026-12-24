@@ -20,7 +20,7 @@ func TestLanguage(t *testing.T) {
 	for _, s := range []string{"Meetings", "Microphone", "Computer sound", "Record", "No recordings yet"} {
 		r.see(s)
 	}
-	r.press("Russian") // the speech of a recording has nothing to do with the language of the window
+	r.press("Transcribe at once") // the speech of a recording has nothing to do with the language of the window
 	p := r.record(1500 * time.Millisecond)
 	if n := filepath.Base(p); !strings.HasPrefix(n, "Meeting 20") {
 		t.Error(n)

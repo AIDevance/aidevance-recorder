@@ -32,6 +32,7 @@ func clock() time.Duration { return time.Since(t0) }
 type fake struct {
 	st   engine.State
 	loud bool
+	talk bool // a second of sound, a second of silence: words with pauses
 }
 
 func (f fake) Run(stop <-chan struct{}, got func(engine.Block), state func(engine.State)) {
@@ -42,7 +43,7 @@ func (f fake) Run(stop <-chan struct{}, got func(engine.Block), state func(engin
 			return
 		case <-time.After(10 * time.Millisecond):
 		}
-		if f.loud {
+		if f.loud && (!f.talk || clock()%(2*time.Second) < time.Second) {
 			b := make([]float32, 480)
 			for i := range b {
 				b[i] = 0.2 * float32(i/60%2*2-1) // 400 Hz
@@ -115,6 +116,8 @@ func tempDir(t *testing.T) string {
 	})
 	return d
 }
+
+func newEngine(mic, pc engine.Source) *engine.Engine { return engine.New(clock, mic, pc) }
 
 func newRig(t *testing.T, mic, pc fake, tm, tc bool) *rig {
 	r := &rig{t: t, dp: 1, size: image.Pt(rigW, rigH)}
@@ -423,7 +426,7 @@ func TestPicture(t *testing.T) {
 	r.u.c.Langs = map[speech.Lang]bool{speech.Russian: true}
 	r.u.text = newTextState(r.u.c)
 	r.press("Скрыть")
-	r.press("Русский")
+	r.press("Расшифровывать сразу")
 	n := &news{auto: true, s: update.State{Phase: update.Available, Release: update.Release{Version: "0.3.3", RU: "Стало лучше."}}}
 	r.u.c.Updates, r.u.c.SaveAuto, r.u.auto.Value = n, func(bool) {}, true
 	r.press("Меню")
@@ -437,7 +440,7 @@ func TestPicture(t *testing.T) {
 	shot("updates.png")
 	r.u.c.Updates = nil
 	r.press("← Назад")
-	r.u.toText(r.u.files[0].path, speech.Russian, false)
+	r.u.toText(r.u.files[0].path, speech.Russian, false, nil)
 	r.see("в текст…")
 	shot("text-main.png")
 	close(s.slow)

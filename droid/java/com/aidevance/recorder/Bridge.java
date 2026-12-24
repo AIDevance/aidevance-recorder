@@ -22,7 +22,7 @@ import java.io.File;
 public final class Bridge {
     private Bridge() {}
 
-    static final String CHANNEL = "recording";
+    static final String CHANNEL = "work"; // an existing channel's importance is the person's: a new one has a new name
     private static final String MIC = "android.permission.RECORD_AUDIO";
     private static final String NOTES = "android.permission.POST_NOTIFICATIONS";
     private static final String FILES = "android.permission.WRITE_EXTERNAL_STORAGE";
@@ -46,7 +46,11 @@ public final class Bridge {
 
     static void channel(Context ctx) {
         NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
-        NotificationChannel c = new NotificationChannel(CHANNEL, "Recording · Запись", NotificationManager.IMPORTANCE_LOW);
+        nm.deleteNotificationChannel("recording"); // of the first trial builds
+        // not LOW: those lie folded at the shade's bottom and may be kept off the locked screen; no sound all the same
+        NotificationChannel c = new NotificationChannel(CHANNEL, "Recording · Запись", NotificationManager.IMPORTANCE_DEFAULT);
+        c.setSound(null, null);
+        c.enableVibration(false);
         c.setShowBadge(false);
         c.setLockscreenVisibility(android.app.Notification.VISIBILITY_PUBLIC);
         nm.createNotificationChannel(c);
@@ -108,6 +112,37 @@ public final class Bridge {
         return true;
     }
 
+    // bars of the system above and below the window: of the window's colour ("#rrggbb"), their signs dark.
+    public static boolean bars(Context ctx, String color) {
+        if (!(ctx instanceof Activity)) {
+            lastError = "no window";
+            return false;
+        }
+        final android.view.Window w = ((Activity) ctx).getWindow();
+        final int c = android.graphics.Color.parseColor(color);
+        ((Activity) ctx).runOnUiThread(new Runnable() {
+            @Override public void run() {
+                try {
+                    w.setStatusBarColor(c);
+                    w.setNavigationBarColor(c);
+                    if (Build.VERSION.SDK_INT >= 29) w.setNavigationBarContrastEnforced(false);
+                    if (Build.VERSION.SDK_INT >= 30) {
+                        int dark = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                                | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                        w.getDecorView().getWindowInsetsController().setSystemBarsAppearance(dark, dark);
+                    } else {
+                        android.view.View v = w.getDecorView();
+                        v.setSystemUiVisibility(v.getSystemUiVisibility() | android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+                                | android.view.View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+                    }
+                } catch (Throwable t) {
+                    failed(t);
+                }
+            }
+        });
+        return true;
+    }
+
     // ---------- the work with the screen off ----------
 
     // work - what the notification says: "<title>\n<text>\n<seconds of the clock, -1 - none>\n<buttons: name=action, ...>".
@@ -148,6 +183,60 @@ public final class Bridge {
             failed(t);
             return false;
         }
+    }
+
+    // untell - the window is open: what was told is seen there.
+    public static boolean untell(Context ctx, String unused) {
+        ((NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE)).cancel(2);
+        return true;
+    }
+
+    // ---------- the phone's sound ----------
+
+    static volatile String starting = ""; // what the notification says while the recording is about to begin
+
+    // askSound - Android's question about the sound of other programs; the answer comes to act: sound-yes, sound-no.
+    public static boolean askSound(Context ctx, String what) {
+        if (Build.VERSION.SDK_INT < 29) {
+            lastError = "needs Android 10";
+            return false;
+        }
+        try {
+            starting = what;
+            Intent i = new Intent(ctx, SoundActivity.class);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(i);
+            return true;
+        } catch (Throwable t) {
+            failed(t);
+            return false;
+        }
+    }
+
+    public static boolean startSound(Context ctx, String unused) {
+        try {
+            return RecorderService.startSound();
+        } catch (Throwable t) {
+            failed(t);
+            return false;
+        }
+    }
+
+    public static boolean stopSound(Context ctx, String unused) {
+        try {
+            RecorderService.stopSound();
+            return true;
+        } catch (Throwable t) {
+            failed(t);
+            return false;
+        }
+    }
+
+    // words - the language of the window, for the button in the shade.
+    public static boolean words(Context ctx, String lang) {
+        ctx.getSharedPreferences("recorder", Context.MODE_PRIVATE).edit().putBoolean("ru", "ru".equals(lang)).apply();
+        RecordTile.again(ctx);
+        return true;
     }
 
     // ---------- other programs ----------

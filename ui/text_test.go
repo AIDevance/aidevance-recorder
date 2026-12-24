@@ -104,12 +104,12 @@ func (r *rig) record(d time.Duration) string {
 	return p
 }
 
-// Р4: nothing is downloaded unasked. The block of the panel: «install», how far it is, «on»; the tick switches it off and on;
-// one language at a time.
+// Р4: nothing is downloaded unasked. The block of the panel: «install», how far it is, «chosen»; one language at a time, and one
+// is always chosen when there is any.
 func TestInstallInPanel(t *testing.T) {
 	s := &store{here: map[speech.Lang]bool{}, slow: make(chan struct{})}
 	r := textRig(t, s)
-	r.see("На каком языке расшифровывать")
+	r.see("Расшифровка")
 	r.see("Английский")
 	if s.Installed(speech.Russian) || r.u.Busy() {
 		t.Fatal("downloaded unasked")
@@ -124,17 +124,12 @@ func TestInstallInPanel(t *testing.T) {
 	if r.lang != speech.Russian || !r.langs[speech.Russian] || r.langs[speech.English] {
 		t.Errorf("kept: %q %v", r.lang, r.langs)
 	}
-	r.press("Русский")
-	r.see("Выбрать")
-	if r.lang != none {
-		t.Errorf("switched off: %q", r.lang)
-	}
-	r.press("Выбрать") // the button does what the tick does
+	r.press("Русский") // the chosen one stays chosen
 	r.see("Выбран")
 	if r.lang != speech.Russian {
-		t.Errorf("on again: %q", r.lang)
+		t.Errorf("after a second press: %q", r.lang)
 	}
-	r.press("Английский") // its tick installs it, and then it is the one in use
+	r.press("Английский") // its mark installs it, and then it is the one in use
 	r.until("English in use", func() bool { return r.lang == speech.English })
 	r.see("Выбрать") // Russian
 	r.see("Выбран")
@@ -167,7 +162,6 @@ func TestDownloadStoppedOrFailed(t *testing.T) {
 // Р3: a model another program has brought is used at once.
 func TestFoundModel(t *testing.T) {
 	r := textRig(t, &store{here: map[speech.Lang]bool{}}, speech.English)
-	r.press("Выбрать")
 	if r.see("Выбран"); r.lang != speech.English {
 		t.Errorf("in use: %q", r.lang)
 	}
@@ -176,7 +170,7 @@ func TestFoundModel(t *testing.T) {
 // A dictation: record, stop - its text is on the screen, and one press copies it.
 func TestDictation(t *testing.T) {
 	r := textRig(t, &store{here: map[speech.Lang]bool{}}, speech.Russian)
-	r.press("Русский")
+	r.press("Расшифровывать сразу")
 	p := r.record(1500 * time.Millisecond)
 	r.see("Проверка связи.")
 	r.press("Скопировать текст")
@@ -218,7 +212,7 @@ func TestAskLanguage(t *testing.T) {
 	r.press("Расшифровать заново")
 	r.answer(0, "Русский")
 	r.see("текст на русском")
-	if r.lang != none {
+	if r.lang != speech.Russian {
 		t.Errorf("the panel was changed: %q", r.lang)
 	}
 	if left, _ := filepath.Glob(filepath.Join(filepath.Dir(p), "*.part")); len(left) > 0 {
@@ -230,17 +224,13 @@ func TestAskLanguage(t *testing.T) {
 func TestInstallAtRecording(t *testing.T) {
 	s := &store{here: map[speech.Lang]bool{speech.Russian: true}, slow: make(chan struct{})}
 	r := textRig(t, s, speech.Russian)
-	r.press("Русский") // off: no text by itself
-	if r.lang != none {
-		r.press("Русский")
-	}
 	r.record(300 * time.Millisecond)
 	r.see("Расшифровать на русском")
 	r.press("Установить английский")
 	r.see("Английский: 34 %")
 	close(s.slow)
 	r.see("Расшифровать на английском")
-	if r.lang != none || !r.langs[speech.English] {
+	if r.lang != speech.Russian || !r.langs[speech.English] {
 		t.Errorf("kept: %q %v", r.lang, r.langs)
 	}
 }
@@ -274,7 +264,7 @@ func TestErase(t *testing.T) {
 func TestCloseWhileText(t *testing.T) {
 	s := &store{here: map[speech.Lang]bool{}, slow: make(chan struct{})}
 	r := textRig(t, s, speech.Russian)
-	r.press("Русский")
+	r.press("Расшифровывать сразу")
 	p := r.record(1500 * time.Millisecond)
 	r.see("в текст…")
 	if r.u.MayClose() {
@@ -444,7 +434,7 @@ func TestUpdates(t *testing.T) {
 	if r.u.Busy() {
 		t.Error("busy with nothing")
 	}
-	r.press("Русский")
+	r.press("Расшифровывать сразу")
 	r.record(1200 * time.Millisecond)
 	r.until("a text is being made", func() bool { return r.u.Busy() })
 	close(r.u.c.Speech.(*store).slow)

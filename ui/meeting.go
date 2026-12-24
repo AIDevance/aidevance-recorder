@@ -45,11 +45,14 @@ type para struct {
 const mic, pc = 1, 2
 
 // speaker of a paragraph: the source it was heard in.
-func speaker(who int) string {
+func (u *UI) speaker(who int) string {
 	switch who {
 	case mic:
 		return T("Microphone", "Микрофон")
 	case pc:
+		if u.c.Phone {
+			return T("Phone", "Телефон")
+		}
 		return T("Computer", "Компьютер")
 	}
 	return ""
@@ -89,7 +92,7 @@ func parse(raw string) (out []*para) {
 			s, _ := strconv.Atoi(m[3])
 			p.at, p.text = time.Duration(h*3600+mi*60+s)*time.Second, m[4]
 		}
-		for i, w := range []string{"Microphone", "Computer", "Микрофон", "Компьютер"} { // whatever the window's language was then
+		for i, w := range []string{"Microphone", "Computer", "Микрофон", "Компьютер", "", "Phone", "", "Телефон"} { // whatever the window's language was then
 			if t, ok := strings.CutPrefix(p.text, w+": "); ok {
 				p.who, p.text = mic+i%2, t
 			}
@@ -263,6 +266,14 @@ func (u *UI) updateSound(gtx layout.Context) {
 }
 
 func (u *UI) meeting(gtx layout.Context) layout.Dimensions {
+	if lv := u.liveNow(); lv != nil {
+		u.mu.Lock()
+		here := u.sel == lv.path
+		u.mu.Unlock()
+		if here {
+			return u.livePage(gtx, lv)
+		}
+	}
 	f, ok := u.chosen()
 	if !ok {
 		return u.welcome(gtx)
@@ -443,41 +454,45 @@ func (u *UI) paragraphs(gtx layout.Context, d *doc) layout.Dimensions {
 			}
 			return layout.Inset{Left: 18, Right: 18, Top: 10, Bottom: 18}.Layout(gtx, u.label(said, 12, colMuted, font.Normal))
 		}
-		p := d.paras[i]
-		ground, side := colPeer, layout.W
-		if p.who == mic {
-			ground, side = colOwn, layout.E
-		}
-		return layout.Inset{Left: 18, Right: 18, Top: 4, Bottom: 4}.Layout(gtx, full(func(gtx layout.Context) layout.Dimensions {
-			return side.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				gtx.Constraints.Min = image.Point{}
-				if p.who != 0 {
-					gtx.Constraints.Max.X = gtx.Constraints.Max.X * 86 / 100
-				}
-				return box(gtx, ground, ground, 10, func(gtx layout.Context) layout.Dimensions {
-					var in []layout.FlexChild
-					if p.at >= 0 {
-						in = append(in, layout.Rigid(func(gtx layout.Context) layout.Dimensions { return u.mark(gtx, p) }), gap(2))
-					}
-					in = append(in, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						l := material.Label(u.th, 15, p.text)
-						if l.LineHeightScale = 1.25; !u.c.Phone { // there a finger over the words scrolls them
-							l.State = &p.sel
-						}
-						l.SelectionColor = color.NRGBA{R: 0x00, G: 0x5f, B: 0xb8, A: 0x50}
-						return l.Layout(gtx)
-					}))
-					rec := op.Record(gtx.Ops)
-					d := layout.Flex{Axis: layout.Vertical}.Layout(gtx, in...)
-					call := rec.Stop()
-					defer clip.Rect{Max: d.Size}.Push(gtx.Ops).Pop()
-					semantic.DescriptionOp(p.text).Add(gtx.Ops) // its own, for those who hear the window
-					call.Add(gtx.Ops)
-					return d
-				})
-			})
-		}))
+		return u.bubble(gtx, d.paras[i])
 	})
+}
+
+// bubble - a paragraph.
+func (u *UI) bubble(gtx layout.Context, p *para) layout.Dimensions {
+	ground, side := colPeer, layout.W
+	if p.who == mic {
+		ground, side = colOwn, layout.E
+	}
+	return layout.Inset{Left: 18, Right: 18, Top: 4, Bottom: 4}.Layout(gtx, full(func(gtx layout.Context) layout.Dimensions {
+		return side.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			gtx.Constraints.Min = image.Point{}
+			if p.who != 0 {
+				gtx.Constraints.Max.X = gtx.Constraints.Max.X * 86 / 100
+			}
+			return box(gtx, ground, ground, 10, func(gtx layout.Context) layout.Dimensions {
+				var in []layout.FlexChild
+				if p.at >= 0 {
+					in = append(in, layout.Rigid(func(gtx layout.Context) layout.Dimensions { return u.mark(gtx, p) }), gap(2))
+				}
+				in = append(in, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					l := material.Label(u.th, 15, p.text)
+					if l.LineHeightScale = 1.25; !u.c.Phone { // there a finger over the words scrolls them
+						l.State = &p.sel
+					}
+					l.SelectionColor = color.NRGBA{R: 0x00, G: 0x5f, B: 0xb8, A: 0x50}
+					return l.Layout(gtx)
+				}))
+				rec := op.Record(gtx.Ops)
+				d := layout.Flex{Axis: layout.Vertical}.Layout(gtx, in...)
+				call := rec.Stop()
+				defer clip.Rect{Max: d.Size}.Push(gtx.Ops).Pop()
+				semantic.DescriptionOp(p.text).Add(gtx.Ops) // its own, for those who hear the window
+				call.Add(gtx.Ops)
+				return d
+			})
+		})
+	}))
 }
 
 // mark over a paragraph: its time - a press plays from there - and who speaks.
@@ -493,7 +508,7 @@ func (u *UI) mark(gtx layout.Context, p *para) layout.Dimensions {
 			if p.who == 0 {
 				return layout.Dimensions{}
 			}
-			return layout.Inset{Left: 8}.Layout(gtx, u.label(speaker(p.who), 13, colMuted, font.Normal))
+			return layout.Inset{Left: 8}.Layout(gtx, u.label(u.speaker(p.who), 13, colMuted, font.Normal))
 		}))
 }
 

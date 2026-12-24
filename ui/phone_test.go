@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"errors"
 	"image"
 	"image/png"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"gioui.org/io/key"
 	"gioui.org/io/pointer"
 
+	"aidevance-recorder/engine"
 	"aidevance-recorder/lang"
 	"aidevance-recorder/speech"
 )
@@ -58,10 +60,10 @@ func (r *rig) goBack() {
 func TestPhone(t *testing.T) {
 	r := phoneRig(t, &store{here: map[speech.Lang]bool{}}, speech.Russian)
 	r.see("Что записывать")
-	if r.seen("Звук компьютера") {
-		t.Error("a phone has one source")
+	if r.seen("Звук компьютера") || !r.seen("Звук телефона") {
+		t.Error("the second source is the phone's own sound")
 	}
-	r.touch("Выбрать", 0)
+	r.touch("Расшифровывать сразу", 0)
 	r.record(1200 * time.Millisecond)
 	r.see("Проверка связи.") // at once, with no choosing
 	r.see("текст на русском")
@@ -108,7 +110,7 @@ func TestPhone(t *testing.T) {
 // The buttons of the notification: with no window they do their work all the same.
 func TestPhoneNotification(t *testing.T) {
 	r := phoneRig(t, &store{here: map[speech.Lang]bool{}}, speech.Russian)
-	r.touch("Выбрать", 0)
+	r.touch("Расшифровывать сразу", 0)
 	r.touch("Записать", 0)
 	r.until("recording", func() bool { return r.status().On && r.idle() })
 	r.u.PressPause()
@@ -173,7 +175,7 @@ func TestPicturePhone(t *testing.T) {
 	lang.Set("ru")
 	r.u.setFolder(demo)
 	r.touch("Скрыть", 0)
-	r.touch("Выбрать", 0)
+	r.touch("Расшифровывать сразу", 0)
 	r.see("Вчера, ")
 	shot("phone-list.png")
 	r.touch("Вчера, ", 0)
@@ -190,4 +192,55 @@ func TestPicturePhone(t *testing.T) {
 	r.touch("Меню", 0)
 	r.touch("Настройки", 0)
 	shot("phone-settings.png")
+}
+
+// The phone's sound: Android is asked before every recording, not before it is wanted; a «no» is said, and nothing begins.
+func TestPhoneSound(t *testing.T) {
+	r := phoneRig(t, &store{here: map[speech.Lang]bool{}})
+	asked, answer := 0, errors.New("не разрешили")
+	r.u.c.Grant = func() error { asked++; return answer }
+	r.touch("Звук телефона", 0)
+	time.Sleep(100 * time.Millisecond)
+	r.see("Перед записью Android спросит разрешение")
+	if asked > 0 || r.u.c.Engine.Look(engine.Computer).On {
+		t.Error("asked before a recording")
+	}
+	r.touch("Записать", 0)
+	r.see("Запись не началась: не разрешили")
+	if r.status().On || asked != 1 {
+		t.Fatal("began without leave, or was not asked: ", asked)
+	}
+	answer = nil
+	r.touch("Записать", 0)
+	r.until("recording", func() bool { return r.status().On && r.idle() })
+	if !r.u.c.Engine.Look(engine.Computer).On || asked != 2 {
+		t.Error("the phone's sound is not in the recording; asked ", asked)
+	}
+	r.touch("Остановить", 0)
+	r.until("silent again", func() bool { return !r.status().On && r.idle() && !r.u.c.Engine.Look(engine.Computer).On })
+}
+
+// From the tray, or a phone's shade: the recording begins with the window closed, and nothing stays open after it.
+func TestRecordWithoutWindow(t *testing.T) {
+	r := newRig(t, fake{loud: true}, fake{loud: true}, true, true)
+	r.u.front.Store(false)
+	wait := func(what string, ok func() bool) {
+		t.Helper()
+		for range 300 {
+			if ok() {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("never: %s; said «%s»", what, r.u.note)
+	}
+	r.u.PressRecord()
+	wait("recording", func() bool { return r.status().On && r.idle() })
+	r.u.PressStop()
+	wait("stopped", func() bool { return !r.status().On && r.idle() })
+	for _, k := range []engine.Kind{engine.Mic, engine.Computer} {
+		if r.u.c.Engine.Look(k).On {
+			t.Error("a source is still open: ", k)
+		}
+	}
 }

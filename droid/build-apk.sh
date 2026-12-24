@@ -20,7 +20,7 @@ G="$W/gio"; [ -d "$G" ] || { mkdir -p "$G"; cp -r "$(go list -m -f '{{.Dir}}' gi
 cp droid/giopatch/os_android.go.txt "$G/app/os_android.go"
 cp go.mod "$W/go.android.mod"; cp go.sum "$W/go.android.sum"
 printf '\nreplace gioui.org => %s\n' "$G" >> "$W/go.android.mod"
-GOFLAGS="$GOFLAGS -modfile=$W/go.android.mod" "$W/gogio.exe" -target android -arch arm64 -minsdk 26 -appid com.aidevance.recorder \
+GOGIO_SIGNPASS="$(cat "$SIGNPASS_FILE")" GOFLAGS="$GOFLAGS -modfile=$W/go.android.mod" "$W/gogio.exe" -target android -arch arm64 -minsdk 26 -appid com.aidevance.recorder \
 	-name "AIDevance Recorder" -version "$V.$N" -icon brand/recorder-512.png -manifestextra droid/manifest-extra.txt -libs "$SHERPA" \
-	-signkey "$SIGNKEY" -signpass "$(cat "$SIGNPASS_FILE")" -ldflags "-X main.version=$V" -o "$out" ./cmd/recorder
+	-signkey "$SIGNKEY" -ldflags "-X main.version=$V" -o "$out" ./cmd/recorder
 ls -l "$out"

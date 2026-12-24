@@ -131,7 +131,7 @@ func TestDelete(t *testing.T) {
 func TestDeleteWhileText(t *testing.T) {
 	s := &store{here: map[speech.Lang]bool{}, slow: make(chan struct{})}
 	r := textRig(t, s, speech.Russian)
-	r.press("Русский")
+	r.press("Расшифровывать сразу")
 	p := r.record(1500 * time.Millisecond)
 	r.see("в текст…")
 	bin := r.u.c.Recycle

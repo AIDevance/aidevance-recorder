@@ -98,7 +98,9 @@ func (u *UI) updateMenus(gtx layout.Context) {
 				continue
 			}
 			u.choose(path)
-			u.inside = true
+			if u.inside = true; u.c.Phone {
+				u.moved()
+			}
 		}
 		for {
 			e, ok := gtx.Event(pointer.Filter{Target: &r.right, Kinds: pointer.Press | pointer.Release | pointer.Cancel})

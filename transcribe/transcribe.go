@@ -75,13 +75,47 @@ func File(ctx context.Context, path string, v Voice, workers int, progress func(
 	}
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	jobs := make(chan *piece, workers)
 	var (
-		wg   sync.WaitGroup
 		mu   sync.Mutex
 		done []*piece
 		far  int64
 	)
+	jobs, wait := recognize(ctx, cancel, v, workers, func(p *piece) {
+		mu.Lock()
+		defer mu.Unlock()
+		done = append(done, p)
+		far = max(far, p.end)
+		if progress != nil && all > 0 {
+			progress(min(1, float64(far)*3/float64(all)))
+		}
+	})
+	err = read(ctx, r, func(p *piece) error {
+		select {
+		case jobs <- p:
+			return nil
+		case <-ctx.Done():
+			return context.Cause(ctx)
+		}
+	})
+	close(jobs)
+	wait()
+	if err == nil {
+		err = context.Cause(ctx)
+	}
+	if err != nil {
+		return Text{}, err
+	}
+	t := Text{Channels: r.Channels, Length: time.Duration(all) * time.Second / opus.Rate}
+	t.Lines, err = lines(done, v)
+	t.Holes = holes(done)
+	return t, err
+}
+
+// recognize the pieces that are put into the channel, on several threads that give way to everything else; got - each when it is
+// done. After the channel is closed wait returns when all are.
+func recognize(ctx context.Context, cancel context.CancelCauseFunc, v Voice, workers int, got func(*piece)) (chan<- *piece, func()) {
+	jobs := make(chan *piece, workers)
+	var wg sync.WaitGroup
 	for range workers {
 		wg.Add(1)
 		go func() {
@@ -98,84 +132,35 @@ func File(ctx context.Context, path string, v Voice, workers int, progress func(
 					continue
 				}
 				p.words, p.missed, p.pcm = strings.TrimSpace(w), missed, nil
-				mu.Lock()
-				done = append(done, p)
-				far = max(far, p.end)
-				if progress != nil && all > 0 {
-					progress(min(1, float64(far)*3/float64(all)))
-				}
-				mu.Unlock()
+				got(p)
 			}
 		}()
 	}
-	err = read(ctx, r, func(p *piece) error {
-		select {
-		case jobs <- p:
-			return nil
-		case <-ctx.Done():
-			return context.Cause(ctx)
-		}
-	})
-	close(jobs)
-	wg.Wait()
-	if err == nil {
-		err = context.Cause(ctx)
-	}
-	if err != nil {
-		return Text{}, err
-	}
-	t := Text{Channels: r.Channels, Length: time.Duration(all) * time.Second / opus.Rate}
-	t.Lines, err = lines(done, v)
-	t.Holes = holes(done)
-	return t, err
+	return jobs, wg.Wait
 }
 
 // read the whole recording, giving out its pieces.
 func read(ctx context.Context, r *oggopus.Reader, give func(*piece) error) error {
-	d, err := opus.NewDecoder(r.Channels, speech.SampleRate)
+	f, err := feed(r.Channels, give)
 	if err != nil {
 		return err
 	}
-	defer d.Close()
-	var failed error
-	n := 0
-	cut := make([]*speech.Cutter, r.Channels)
-	for ch := range cut {
-		cut[ch] = &speech.Cutter{Out: func(p speech.Piece) {
-			if failed == nil {
-				failed = give(&piece{n: n, ch: ch, start: p.Start, end: p.Start + int64(len(p.PCM)), pcm: p.PCM})
-				n++
-			}
-		}}
-	}
-	one := make([]float32, 0, 1920)
-	for failed == nil {
+	for f.failed == nil {
 		p, err := r.Next()
 		if err == io.EOF {
 			break
 		}
 		if err != nil {
+			f.d.Close()
 			return err
 		}
-		s, err := d.Decode(p)
-		if err != nil {
-			continue // a spoilt packet is 20 ms of a recording, not its end
-		}
-		for ch := range cut {
-			one = one[:0]
-			for i := ch; i < len(s); i += r.Channels {
-				one = append(one, s[i])
-			}
-			cut[ch].Add(one)
-		}
+		f.packet(p)
 		if ctx.Err() != nil {
+			f.d.Close()
 			return context.Cause(ctx)
 		}
 	}
-	for _, c := range cut {
-		c.End()
-	}
-	return failed
+	return f.end()
 }
 
 const (
@@ -275,11 +260,17 @@ func (t Text) String() string {
 		s, who := int(e.at/time.Second), ""
 		if t.Channels == 2 {
 			who = []string{lang.T(" Microphone:", " Микрофон:"), lang.T(" Computer:", " Компьютер:")}[e.ch]
+			if Phone && e.ch == 1 {
+				who = lang.T(" Phone:", " Телефон:")
+			}
 		}
 		out = append(out, fmt.Sprintf("[%d:%02d:%02d]%s %s", s/3600, s/60%60, s%60, who, e.words))
 	}
 	return strings.Join(out, "\n\n")
 }
+
+// Phone - the second source is a phone's own sound, not a computer's.
+var Phone bool
 
 // ErrNothing - no speech was found.
 var ErrNothing = lang.E("no speech is heard in the recording", "речи в записи не слышно")

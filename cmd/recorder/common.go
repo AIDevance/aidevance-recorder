@@ -16,10 +16,12 @@ var version = "dev" // the VERSION file, by build.sh
 type settings struct {
 	Mic      bool                 `json:"mic"`
 	Computer bool                 `json:"computer"`
+	Phone    bool                 `json:"phoneSound,omitempty"`    // on a phone, in place of Computer: its own sound, off at first
 	Folder   string               `json:"folder,omitempty"`        // "" - the usual one
 	Window   string               `json:"window,omitempty"`        // the language of the window: "en", "ru"
 	Text     speech.Lang          `json:"text"`                    // the text wanted after a recording: "ru", "en", ""
 	Langs    map[speech.Lang]bool `json:"langs,omitempty"`         // the languages used here
+	Now      bool                 `json:"textNow,omitempty"`       // the text is made while recording
 	Manual   bool                 `json:"manualUpdates,omitempty"` // new versions do not come by themselves
 	Told     bool                 `json:"told,omitempty"`          // that a closed window is in the tray
 }

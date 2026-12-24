@@ -5,6 +5,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"time"
 
 	"gioui.org/app"
@@ -16,6 +17,7 @@ import (
 	"aidevance-recorder/mic"
 	"aidevance-recorder/play"
 	"aidevance-recorder/speech"
+	"aidevance-recorder/transcribe"
 	"aidevance-recorder/ui"
 )
 
@@ -28,6 +30,8 @@ func main() {
 	crashFile(dir)
 	set := readSettings(dir)
 	lang.Set(set.Window)
+	droid.Words(set.Window)
+	transcribe.Phone = true
 	save := keeper(dir, &set)
 	folder := filepath.Join(droid.Documents(), ui.Title)
 	_ = os.MkdirAll(folder, 0o755) // a failure is told of when a recording begins
@@ -50,15 +54,25 @@ func main() {
 	work := make(chan struct{}, 1)
 	u = ui.New(ui.Config{
 		Phone: true, Allow: allow,
-		Engine: engine.New(mic.Clock, mic.Microphone(droid.MicAllowed), mic.None{}), Version: version, Folder: folder,
-		Mic: true, Denied: mic.ErrDenied, Fonts: fonts, Save: func(bool, bool) {},
+		Engine: engine.New(mic.Clock, mic.Microphone(droid.MicAllowed), droid.Sound()), Version: version, Folder: folder,
+		Mic: set.Mic, Computer: set.Phone, Denied: mic.ErrDenied, Fonts: fonts,
+		Save: func(m, phone bool) { save(func() { set.Mic, set.Phone = m, phone }) },
+		Grant: func() error {
+			title := lang.T("The recording is about to begin", "Запись начинается")
+			err := droid.GrantSound(title)
+			if err == nil {
+				granted.Store(time.Now().UnixNano())
+			}
+			return err
+		},
 		Usual: folder, SaveFolder: func(string) {},
 		FolderName: func(p string) string { return lang.T("Documents → ", "Документы → ") + filepath.Base(p) },
 		Player:     &play.Player{}, Tell: func(s string) { _ = droid.Tell(s) },
 		Copy: droid.Copy, Share: droid.Share, Recycle: erase,
-		SaveLang: func(l string) { save(func() { set.Window = l }) },
+		SaveLang: func(l string) { save(func() { set.Window = l }); droid.Words(l) },
 		Speech:   models{store}, Lang: set.Text, Langs: set.Langs,
 		SaveText: func(l speech.Lang, on map[speech.Lang]bool) { save(func() { set.Text, set.Langs = l, on }) },
+		Now:      set.Now, SaveNow: func(on bool) { save(func() { set.Now = on }) },
 		Open: func(what string) error {
 			if filepath.IsAbs(what) {
 				return droid.View(what)
@@ -74,6 +88,10 @@ func main() {
 		View: func(e event.Event) {
 			if v, ok := e.(app.AndroidViewEvent); ok {
 				droid.SetView(v.View)
+				if v.View != 0 {
+					_ = droid.Bars(ui.Ground)
+					droid.Untell()
+				}
 				if v.View != 0 && !asked && !droid.MicAllowed() {
 					allow()
 				}
@@ -84,6 +102,8 @@ func main() {
 	go func() {
 		for a := range droid.Acts() {
 			switch a {
+			case "record":
+				u.PressRecord()
 			case "pause":
 				u.PressPause()
 			case "stop":
@@ -109,6 +129,9 @@ func erase(paths ...string) error {
 	return nil
 }
 
+// granted - when the phone's sound was allowed: the service is there already, the recording begins in a moment.
+var granted atomic.Int64
+
 // follow - the notification says what goes on with the screen off, and is there only while something does.
 func follow(u *ui.UI, now <-chan struct{}) {
 	said := "\n"       // nothing
@@ -128,10 +151,12 @@ func follow(u *ui.UI, now <-chan struct{}) {
 			title, text = lang.T("Recording paused", "Запись на паузе"), ui.Clock(long)
 			buttons = []droid.Button{{Name: lang.T("Resume", "Продолжить"), Act: "pause"}, stop}
 		case on:
-			title, clock = lang.T("Recording", "Идёт запись"), long
+			title, text, clock = lang.T("Recording", "Идёт запись"), u.Trouble(), long
 			buttons = []droid.Button{{Name: lang.T("Pause", "Пауза"), Act: "pause"}, stop}
 		case l != "":
 			title, text = lang.T("Writing the text ", "Пишу текст ")+ui.InLang(l), ui.Percent(done)
+		case time.Since(time.Unix(0, granted.Load())) < 5*time.Second:
+			title = lang.T("The recording is about to begin", "Запись начинается")
 		}
 		if title != "" {
 			last = time.Now()
