@@ -56,9 +56,10 @@ type State struct {
 
 // Updater of the program.
 type Updater struct {
-	URL     string // Releases
-	Version string // of this program
-	Dir     string // for the file
+	URL     string        // Releases
+	Version string        // of this program
+	First   time.Duration // to the first look; 0 - as usual
+	Dir     string        // for the file
 	Client  *http.Client
 	Quiet   func(asked bool) bool // whether the program may be closed now
 	Install func(path string) error
@@ -144,6 +145,9 @@ func (u *Updater) Run(ctx context.Context) {
 		}
 	}()
 	wait, fails := first, 0
+	if u.First > 0 {
+		wait = u.First
+	}
 	for {
 		select {
 		case <-ctx.Done():

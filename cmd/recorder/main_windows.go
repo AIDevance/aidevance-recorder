@@ -120,6 +120,9 @@ func run(dir string, hidden bool, releases string, real, installed bool) {
 		Quiet:   func(asked bool) bool { return !u.Busy() && (asked || win.quiet()) },
 		Install: func(path string) error { return win.install(path, dir, real) }, Changed: func() { u.Redraw() }}
 	upd.SetAuto(!set.Manual)
+	if releases != update.Releases { // a test does not wait
+		upd.First = 10 * time.Second
+	}
 	u = ui.New(ui.Config{
 		Engine: engine.New(wasapi.Clock, wasapi.Microphone(), wasapi.Computer()), Version: version, Folder: folder,
 		Mic: set.Mic, Computer: set.Computer, Denied: wasapi.ErrDenied, Fonts: fonts,
@@ -161,6 +164,9 @@ func run(dir string, hidden bool, releases string, real, installed bool) {
 					})
 					return false
 				})
+				if win.stay() { // started without a hidden first window: it is out already
+					go win.hide()
+				}
 			}
 		},
 	})

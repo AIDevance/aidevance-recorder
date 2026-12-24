@@ -87,7 +87,7 @@ func (in *installer) install() {
 	}
 	if err := in.put(); err != nil {
 		if _, e := os.Stat(in.exe); e == nil && in.yes { // an update: the version that was goes on
-			_ = exec.Command(in.exe, in.args()...).Start()
+			_ = in.start()
 		}
 		in.fail("Не установлено: " + err.Error())
 	}
@@ -95,9 +95,17 @@ func (in *installer) install() {
 		in.box("Программа установлена, но ярлыки не созданы: "+err.Error()+"\n\nОна здесь: "+in.exe,
 			windows.MB_OK|windows.MB_ICONWARNING)
 	}
-	if err := exec.Command(in.exe, in.args()...).Start(); err != nil {
+	if err := in.start(); err != nil {
 		in.fail("Программа установлена, но не запустилась: " + err.Error())
 	}
+}
+
+// start the program. In the tray: Windows is told to hide its first window - the window library shows it before the program
+// can say a word.
+func (in *installer) start() error {
+	c := exec.Command(in.exe, in.args()...)
+	c.SysProcAttr = &syscall.SysProcAttr{HideWindow: in.hidden}
+	return c.Start()
 }
 
 // args of the program that is started after it.
