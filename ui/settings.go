@@ -1,0 +1,179 @@
+package ui
+
+// «⋮ → Настройки»: the folder of the recordings, the models of speech, the program.
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"gioui.org/font"
+	"gioui.org/layout"
+	"gioui.org/widget/material"
+
+	"aidevance-recorder/speech"
+)
+
+func (u *UI) openFolder() {
+	dir := u.where()
+	err := os.MkdirAll(dir, 0o755)
+	if err == nil {
+		err = u.c.Open(dir)
+	}
+	if err != nil {
+		u.say(true, "Папка не открылась: "+err.Error())
+	}
+}
+
+func (u *UI) pickFolder() {
+	go func() {
+		dir, err := u.c.PickFolder(u.where())
+		if err != nil {
+			u.say(true, "Папка не выбрана: "+err.Error())
+		} else if dir != "" {
+			u.setFolder(dir)
+		}
+	}()
+}
+
+// setFolder - the next recordings go there; those that are stay where they are. A folder that cannot be written to is told
+// of now, not when a meeting begins.
+func (u *UI) setFolder(dir string) {
+	if strings.EqualFold(filepath.Clean(dir), filepath.Clean(u.where())) {
+		return
+	}
+	err := os.MkdirAll(dir, 0o755)
+	if err == nil {
+		var f *os.File
+		if f, err = os.CreateTemp(dir, "aidevance-*.tmp"); err == nil {
+			f.Close()
+			err = os.Remove(f.Name())
+		}
+	}
+	if err != nil {
+		u.say(true, "В эту папку нельзя записывать, осталась прежняя. "+dir)
+		return
+	}
+	u.mu.Lock()
+	u.dir = dir
+	u.mu.Unlock()
+	u.c.SaveFolder(dir)
+	u.say(false, "Новые записи пойдут сюда: "+dir+". Прежние остались в старой папке.")
+	go func() { u.scan(); u.redraw() }()
+}
+
+func (u *UI) settings(gtx layout.Context) layout.Dimensions {
+	head := func(s string) layout.Widget { return u.label(s, 16, colText, font.SemiBold) }
+	in := []layout.Widget{head("Папка для записей"), u.folderCard}
+	if u.c.Speech != nil {
+		in = append(in, head("Голос в текст"),
+			u.label("После записи встречи или диктовки программа сама напишет текст. Звук никуда не отправляется: расшифровка идёт на этом компьютере.", 14, colText, font.Normal))
+		for _, l := range langs {
+			in = append(in, func(gtx layout.Context) layout.Dimensions { return u.modelCard(gtx, l) })
+		}
+		in = append(in, u.label("Каждая модель знает только один язык. Язык записи вы выбираете сами: на чужом языке модель может написать слова, которых никто не говорил.", 13, colMuted, font.Normal),
+			u.label("Модели общие для программ AIDevance: что скачала одна, остальные находят сами. Если снять галочку, эта программа перестанет пользоваться моделью, но с диска она не сотрётся.", 13, colMuted, font.Normal))
+	}
+	in = append(in, head("О программе"), func(gtx layout.Context) layout.Dimensions {
+		return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+			layout.Flexed(1, full(u.label(Title+" "+u.c.Version, 14, colText, font.Normal))),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions { return u.flat(gtx, &u.site, "Сайт AIDevance") }))
+	})
+	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+		layout.Rigid(full(func(gtx layout.Context) layout.Dimensions {
+			return layout.Inset{Left: 10, Right: 10, Top: 16, Bottom: 14}.Layout(gtx, full(func(gtx layout.Context) layout.Dimensions {
+				return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions { return u.flat(gtx, &u.text.back, "← Назад") }), gap(8),
+					layout.Rigid(u.label("Настройки", 20, colText, font.Normal)))
+			}))
+		})),
+		layout.Rigid(line),
+		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+			return material.List(u.th, &u.text.set).Layout(gtx, len(in), func(gtx layout.Context, i int) layout.Dimensions {
+				return layout.Inset{Left: 18, Right: 18, Top: 12, Bottom: 2}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+					gtx.Constraints.Max.X = min(gtx.Constraints.Max.X, gtx.Dp(620))
+					return full(in[i])(gtx)
+				})
+			})
+		}))
+}
+
+func (u *UI) folderCard(gtx layout.Context) layout.Dimensions {
+	dir := u.where()
+	return box(gtx, colCard, colBorder, 12, func(gtx layout.Context) layout.Dimensions {
+		gtx.Constraints.Min.X = gtx.Constraints.Max.X
+		row := []layout.FlexChild{
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				if u.c.PickFolder == nil || u.c.Engine.Status().On { // a recording is not moved in the middle
+					gtx = gtx.Disabled()
+				}
+				return u.button(gtx, &u.pick, "Выбрать другую…", colAccent, true)
+			}), gap(8),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions { return u.flat(gtx, &u.folder, "Открыть") }),
+		}
+		if u.c.Usual != "" && !strings.EqualFold(filepath.Clean(dir), filepath.Clean(u.c.Usual)) && !u.c.Engine.Status().On {
+			row = append(row, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return u.flat(gtx, &u.back, "Вернуть обычную")
+			}))
+		}
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+			layout.Rigid(u.label(dir, 15, colText, font.Normal)), gap(10),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return layout.Flex{Alignment: layout.Middle}.Layout(gtx, row...)
+			}))
+	})
+}
+
+// ---------- for the tray ----------
+
+// LangState - a language as the tray's menu shows it.
+type LangState struct {
+	Name string
+	On   bool
+	Do   func() // the same as its tick in the settings
+}
+
+func (u *UI) LangStates() (out []LangState) {
+	if u.c.Speech == nil {
+		return nil
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	for _, l := range langs {
+		m := u.text.models[l]
+		s := LangState{Name: map[speech.Lang]string{speech.Russian: "Русская расшифровка", speech.English: "Английская расшифровка"}[l],
+			On: m.tick.Value && m.here, Do: func() { u.later(func() { u.flip(l) }) }}
+		switch {
+		case m.cancel != nil:
+			s.Name += " — скачивается, " + percent(m.done)
+		case !m.here:
+			s.Name += " — скачать, " + megabytes(m.size)
+		}
+		out = append(out, s)
+	}
+	return
+}
+
+// flip a language's tick from outside the window.
+func (u *UI) flip(l speech.Lang) {
+	m := u.text.models[l]
+	u.mu.Lock()
+	if m.cancel != nil { // it comes already
+		u.mu.Unlock()
+		return
+	}
+	m.tick.Value = !m.tick.Value || !m.here
+	need := m.tick.Value && !m.here
+	u.keep()
+	u.mu.Unlock()
+	if need {
+		u.install(l)
+	}
+}
+
+// Recording - for the tray: whether one is on, on a pause, and how long it is.
+func (u *UI) Recording() (on, paused bool, long time.Duration) {
+	s := u.c.Engine.Status()
+	return s.On, s.Paused, s.Length
+}

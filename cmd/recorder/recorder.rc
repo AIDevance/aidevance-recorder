@@ -1,4 +1,6 @@
 1 ICON "brand/recorder.ico"
+2 ICON "brand/recording.ico"
+3 ICON "brand/paused.ico"
 1 24 "cmd/recorder/recorder.manifest"
 1 VERSIONINFO
 FILEVERSION @N@

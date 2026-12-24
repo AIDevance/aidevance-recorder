@@ -20,7 +20,6 @@ import (
 	"gioui.org/font/gofont"
 	"gioui.org/font/opentype"
 	"gioui.org/io/event"
-	"gioui.org/io/semantic"
 	"gioui.org/io/system"
 	"gioui.org/layout"
 	"gioui.org/op"
@@ -47,8 +46,14 @@ type Config struct {
 	Engine        *engine.Engine
 	Version       string
 	Folder        string // where the recordings go
-	Mic, Computer bool   // the ticks of the last time
-	Denied        error  // the source error that means «Windows gives no access»
+	Usual         string // the folder of a new installation: it is made by the program itself
+	SaveFolder    func(string)
+	PickFolder    func(now string) (string, error) // the system's window for it; "" - given up
+	Player        Player                           // the sound of a recording; nil - not on this system
+	Tell          func(string)                     // words beside the tray's icon
+	Show          func()                           // the window comes out of the tray
+	Mic, Computer bool                             // the ticks of the last time
+	Denied        error                            // the source error that means «Windows gives no access»
 	Fonts         [][]byte
 	Save          func(mic, computer bool) // the ticks changed
 	Open          func(path string) error  // a recording or the folder, in what the system opens it with
@@ -62,18 +67,22 @@ type Config struct {
 }
 
 var (
-	colPage   = color.NRGBA{R: 0xf9, G: 0xf9, B: 0xf9, A: 0xff}
-	colCard   = color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff}
-	colAccent = color.NRGBA{R: 0x00, G: 0x5f, B: 0xb8, A: 0xff}
-	colBorder = color.NRGBA{R: 0xe5, G: 0xe5, B: 0xe5, A: 0xff}
-	colText   = color.NRGBA{R: 0x1a, G: 0x1a, B: 0x1a, A: 0xff}
-	colMuted  = color.NRGBA{R: 0x5b, G: 0x64, B: 0x72, A: 0xff}
-	colOK     = color.NRGBA{R: 0x1e, G: 0x8e, B: 0x3e, A: 0xff}
-	colWarn   = color.NRGBA{R: 0x9a, G: 0x5b, B: 0x00, A: 0xff}
-	colRed    = color.NRGBA{R: 0xc4, G: 0x2b, B: 0x1c, A: 0xff}
-	colBanner = color.NRGBA{R: 0xff, G: 0xf3, B: 0xc4, A: 0xff}
-	colWhite  = color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff}
-	colScrim  = color.NRGBA{A: 0x66}
+	colSide     = color.NRGBA{R: 0xea, G: 0xf0, B: 0xf8, A: 0xff} // Pulsar Direct's panel, its selection and bubbles
+	colSelected = color.NRGBA{R: 0xd3, G: 0xe3, B: 0xfa, A: 0xff}
+	colOwn      = color.NRGBA{R: 0xdc, G: 0xeb, B: 0xff, A: 0xff}
+	colPeer     = color.NRGBA{R: 0xef, G: 0xef, B: 0xef, A: 0xff}
+	colPage     = color.NRGBA{R: 0xf9, G: 0xf9, B: 0xf9, A: 0xff}
+	colCard     = color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff}
+	colAccent   = color.NRGBA{R: 0x00, G: 0x5f, B: 0xb8, A: 0xff}
+	colBorder   = color.NRGBA{R: 0xe5, G: 0xe5, B: 0xe5, A: 0xff}
+	colText     = color.NRGBA{R: 0x1a, G: 0x1a, B: 0x1a, A: 0xff}
+	colMuted    = color.NRGBA{R: 0x5b, G: 0x64, B: 0x72, A: 0xff}
+	colOK       = color.NRGBA{R: 0x1e, G: 0x8e, B: 0x3e, A: 0xff}
+	colWarn     = color.NRGBA{R: 0x9a, G: 0x5b, B: 0x00, A: 0xff}
+	colRed      = color.NRGBA{R: 0xc4, G: 0x2b, B: 0x1c, A: 0xff}
+	colBanner   = color.NRGBA{R: 0xff, G: 0xf3, B: 0xc4, A: 0xff}
+	colWhite    = color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff}
+	colScrim    = color.NRGBA{A: 0x66}
 )
 
 type file struct {
@@ -98,14 +107,22 @@ type UI struct {
 	site       widget.Clickable
 	scrim      widget.Clickable
 	hide       widget.Clickable
+	dots, away widget.Clickable
+	choices    []*choice
+	menu       bool // «⋮» is open
+	sound      sound
+	pick, back widget.Clickable // the folder: another one, the usual one
 	list       widget.List
 	rows       map[string]*widget.Clickable
 	level      [2]float64
-	front      bool        // the window is the active one
+	front      atomic.Bool // the window is the active one
 	calm       atomic.Bool // nothing moves in the window: it is drawn once a second, not ten times
 	left       time.Time   // since when it is not
 
 	mu    sync.Mutex
+	dir   string   // where the recordings go
+	sel   string   // the recording shown at the right
+	asked []func() // what the tray asks for; done by the next frame
 	files []file
 	note  string // what went wrong or was done
 	bad   bool
@@ -121,8 +138,9 @@ func New(c Config) *UI {
 	u := &UI{c: c, w: new(app.Window), th: material.NewTheme(), rows: map[string]*widget.Clickable{}}
 	u.redraw, u.shut = u.w.Invalidate, func() { u.w.Perform(system.ActionClose) }
 	u.tick[0].Value, u.tick[1].Value = c.Mic, c.Computer
-	u.front = true
+	u.front.Store(true)
 	u.text = newTextState(c)
+	u.choices, u.dir = u.newMenu(), c.Folder
 	u.list.Axis = layout.Vertical
 	u.th.Shaper = shaper(c.Fonts)
 	u.th.Palette = material.Palette{Bg: colPage, Fg: colText, ContrastBg: colAccent, ContrastFg: colWhite}
@@ -148,6 +166,40 @@ func (u *UI) Raise() { u.w.Perform(system.ActionRaise) }
 
 // Close the window as the person would.
 func (u *UI) Close() { u.shut() }
+
+// Quit the program: at once, or after the question it has to ask.
+func (u *UI) Quit() {
+	if u.MayClose() {
+		u.mu.Lock()
+		u.leave = true
+		u.mu.Unlock()
+		u.Close()
+	} else if u.c.Show != nil {
+		u.c.Show()
+	}
+}
+
+// Leaving - it was asked to close for good; else the window only goes to the tray.
+func (u *UI) Leaving() bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.leave
+}
+
+// do in the next frame: the widgets belong to its goroutine.
+func (u *UI) later(f func()) {
+	u.mu.Lock()
+	u.asked = append(u.asked, f)
+	u.mu.Unlock()
+	u.redraw()
+}
+
+// where the recordings go.
+func (u *UI) where() string {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.dir
+}
 
 // MayClose - asked by the system's «close»: false - a recording is on, or a text is being made, and the window asks about it
 // itself (Л11).
@@ -186,7 +238,7 @@ func (u *UI) MayClose() bool {
 
 // Run the window until it is closed.
 func (u *UI) Run() {
-	u.w.Option(app.Title(Title), app.Size(unit.Dp(480), unit.Dp(640)), app.MinSize(unit.Dp(400), unit.Dp(500)))
+	u.w.Option(app.Title(Title), app.Size(unit.Dp(1060), unit.Dp(680)), app.MinSize(unit.Dp(760), unit.Dp(540)))
 	done := make(chan struct{})
 	defer close(done)
 	go func() {
@@ -228,10 +280,10 @@ func (u *UI) Run() {
 				u.w.Option(app.Title(t))
 			}
 		case app.ConfigEvent:
-			if u.front && !e.Config.Focused {
+			if u.front.Load() && !e.Config.Focused {
 				u.left = time.Now()
 			}
-			u.front = e.Config.Focused
+			u.front.Store(e.Config.Focused)
 		default:
 			if e != nil {
 				u.c.View(e)
@@ -287,6 +339,9 @@ func (u *UI) do(what func()) {
 func (u *UI) stop(text bool) (ok bool) {
 	path, d, err := u.c.Engine.Stop()
 	u.c.Recording(false)
+	if path != "" {
+		defer u.choose(path)
+	}
 	name := strings.TrimSuffix(filepath.Base(path), ".ogg")
 	if err != nil {
 		u.say(true, fmt.Sprintf("Запись остановлена с ошибкой: %v. Записанное до ошибки осталось в файле «%s».", err, name))
@@ -311,14 +366,25 @@ func (u *UI) listen(s engine.Status) {
 		u.calm.Store(false)
 		return
 	}
-	on := u.front || time.Since(u.left) < 5*time.Second
-	u.calm.Store(!on)
+	on := u.front.Load() || time.Since(u.left) < 5*time.Second
+	playing := false
+	if u.c.Player != nil {
+		_, _, playing, _ = u.c.Player.State()
+	}
+	u.calm.Store(!on && !playing)
 	for k := range u.tick {
 		u.c.Engine.Listen(engine.Kind(k), on && u.tick[k].Value)
 	}
 }
 
 func (u *UI) update(gtx layout.Context, s engine.Status) {
+	u.mu.Lock()
+	asked := u.asked
+	u.asked = nil
+	u.mu.Unlock()
+	for _, f := range asked {
+		f()
+	}
 	for k := range u.tick {
 		if u.tick[k].Update(gtx) {
 			if s.On {
@@ -337,7 +403,7 @@ func (u *UI) update(gtx layout.Context, s engine.Status) {
 				u.c.Engine.Listen(engine.Kind(k), u.tick[k].Value)
 			}
 			u.do(func() {
-				if err := u.c.Engine.Start(u.c.Folder, time.Now()); err != nil {
+				if err := u.c.Engine.Start(u.where(), time.Now()); err != nil {
 					u.say(true, "Запись не началась: "+err.Error())
 					return
 				}
@@ -352,12 +418,24 @@ func (u *UI) update(gtx layout.Context, s engine.Status) {
 		}
 	}
 	for u.folder.Clicked(gtx) {
-		err := os.MkdirAll(u.c.Folder, 0o755)
-		if err == nil {
-			err = u.c.Open(u.c.Folder)
-		}
-		if err != nil {
-			u.say(true, "Папка не открылась: "+err.Error())
+		u.openFolder()
+	}
+	for u.pick.Clicked(gtx) {
+		u.pickFolder()
+	}
+	for u.back.Clicked(gtx) {
+		u.setFolder(u.c.Usual)
+	}
+	for u.dots.Clicked(gtx) {
+		u.menu = !u.menu
+	}
+	for u.away.Clicked(gtx) {
+		u.menu = false
+	}
+	for _, c := range u.choices {
+		for c.b.Clicked(gtx) {
+			u.menu = false
+			c.do()
 		}
 	}
 	for u.site.Clicked(gtx) {
@@ -367,9 +445,7 @@ func (u *UI) update(gtx layout.Context, s engine.Status) {
 	}
 	for path, b := range u.rows {
 		for b.Clicked(gtx) {
-			if err := u.c.Open(path); err != nil {
-				u.say(true, "Запись не открылась: "+err.Error())
-			}
+			u.choose(path)
 		}
 	}
 	for u.hide.Clicked(gtx) {
@@ -396,16 +472,18 @@ func (u *UI) update(gtx layout.Context, s engine.Status) {
 			u.mu.Unlock()
 		}
 	}
+	u.updateSound(gtx)
 	u.updateText(gtx)
 }
 
 // scan the folder for the list of recordings (Л14).
 func (u *UI) scan() {
-	ents, _ := os.ReadDir(u.c.Folder)
+	dir := u.where()
+	ents, _ := os.ReadDir(dir)
 	now := u.c.Engine.Status().Path
 	var fs []file
 	for _, e := range ents {
-		p := filepath.Join(u.c.Folder, e.Name())
+		p := filepath.Join(dir, e.Name())
 		if e.IsDir() || !strings.EqualFold(filepath.Ext(p), ".ogg") || p == now {
 			continue
 		}
@@ -415,8 +493,12 @@ func (u *UI) scan() {
 		}
 	}
 	sort.Slice(fs, func(i, j int) bool { return fs[i].when.After(fs[j].when) })
-	if len(fs) > 100 {
-		fs = fs[:100]
+	if len(fs) > 500 {
+		fs = fs[:500]
+	}
+	other := others(dir, fs)
+	for i := range fs {
+		fs[i].text = fs[i].text || other[fs[i].path] != ""
 	}
 	u.mu.Lock()
 	had := map[string]file{}
@@ -432,8 +514,19 @@ func (u *UI) scan() {
 		}
 	}
 	u.mu.Lock()
-	u.files = fs
+	u.files, u.text.others = fs, other
+	there := false
+	for _, f := range fs {
+		there = there || f.path == u.sel
+	}
+	if !there { // at the start, or it was erased or lies in another folder
+		u.sel, u.text.doc = "", nil
+		if len(fs) > 0 {
+			u.sel = fs[0].path
+		}
+	}
 	u.mu.Unlock()
+	u.load()
 }
 
 // ---------- the frame ----------
@@ -487,69 +580,29 @@ func (u *UI) frame(gtx layout.Context, s engine.Status) {
 	if dlg != nil {
 		page = page.Disabled()
 	}
-	layout.UniformInset(16).Layout(page, func(gtx layout.Context) layout.Dimensions {
-		switch u.text.page {
-		case "models":
-			return u.modelsPage(gtx, s)
-		case "text":
-			return u.textPage(gtx, s)
-		}
-		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-			layout.Rigid(full(func(gtx layout.Context) layout.Dimensions { return u.head(gtx, s) })),
-			gap(12),
-			layout.Rigid(full(func(gtx layout.Context) layout.Dimensions { return u.source(gtx, engine.Mic, s) })),
-			gap(8),
-			layout.Rigid(full(func(gtx layout.Context) layout.Dimensions { return u.source(gtx, engine.Computer, s) })),
-			layout.Rigid(full(func(gtx layout.Context) layout.Dimensions {
-				if u.c.Speech == nil {
-					return layout.Dimensions{}
-				}
-				return layout.Inset{Top: 8}.Layout(gtx, full(u.textCard))
-			})),
-			gap(12),
-			layout.Rigid(full(func(gtx layout.Context) layout.Dimensions { return u.buttons(gtx, s, busy) })),
-			layout.Rigid(full(func(gtx layout.Context) layout.Dimensions { return u.said(gtx, note, bad) })),
-			gap(14),
-			layout.Rigid(full(func(gtx layout.Context) layout.Dimensions {
-				return layout.Flex{Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx,
-					layout.Rigid(u.label("Записи", 16, colText, font.SemiBold)),
-					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						return u.flat(gtx, &u.folder, "Открыть папку")
-					}))
-			})),
-			gap(4),
-			layout.Flexed(1, full(func(gtx layout.Context) layout.Dimensions { return u.recordings(gtx, files) })),
-			layout.Rigid(full(func(gtx layout.Context) layout.Dimensions {
-				return layout.Flex{Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx,
-					layout.Rigid(u.label(Title+" "+u.c.Version, 12, colMuted, font.Normal)),
-					layout.Rigid(func(gtx layout.Context) layout.Dimensions { return u.flat(gtx, &u.site, "Сайт AIDevance") }))
-			})),
-		)
-	})
+	layout.Flex{}.Layout(page,
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			gtx.Constraints = layout.Exact(image.Pt(min(gtx.Dp(sideWidth), gtx.Constraints.Max.X*45/100), gtx.Constraints.Max.Y))
+			return u.side(gtx, s, note, bad, busy, files)
+		}),
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			size := image.Pt(max(1, gtx.Dp(1)), gtx.Constraints.Max.Y)
+			paint.FillShape(gtx.Ops, colBorder, clip.Rect{Max: size}.Op())
+			return layout.Dimensions{Size: size}
+		}),
+		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+			gtx.Constraints.Min = gtx.Constraints.Max
+			if u.text.page == "settings" {
+				return u.settings(gtx)
+			}
+			return u.meeting(gtx)
+		}))
+	if u.menu && dlg == nil {
+		u.menuOver(gtx)
+	}
 	if dlg != nil {
 		u.question(gtx, dlg)
 	}
-}
-
-func (u *UI) head(gtx layout.Context, s engine.Status) layout.Dimensions {
-	state, c := "Готово к записи", colMuted
-	switch {
-	case s.Err != nil:
-		state, c = "Запись прервана", colRed
-	case s.Paused:
-		state, c = "Пауза", colWarn
-	case s.On:
-		state, c = "●  Идёт запись", colRed
-	case !u.tick[0].Value && !u.tick[1].Value:
-		state = "Отметьте, что записывать"
-	}
-	tc := colMuted
-	if s.On {
-		tc = colText
-	}
-	return layout.Flex{Axis: layout.Vertical, Alignment: layout.Middle}.Layout(gtx,
-		layout.Rigid(centre(u.label(Clock(s.Length), 44, tc, font.Normal))),
-		layout.Rigid(centre(u.label(state, 15, c, font.SemiBold))))
 }
 
 // words about a source (Л5): what and in which colour.
@@ -578,53 +631,6 @@ func (u *UI) words(k engine.Kind, i engine.Info) (string, color.NRGBA) {
 	return "Звук есть", colOK
 }
 
-func (u *UI) source(gtx layout.Context, k engine.Kind, s engine.Status) layout.Dimensions {
-	i := u.c.Engine.Look(k)
-	u.level[k] = max(bar(i.Peak), u.level[k]*0.8)
-	if !i.On {
-		u.level[k] = 0
-	}
-	name := "Микрофон"
-	if k == engine.Computer {
-		name = "Звук компьютера"
-	}
-	said, c := u.words(k, i)
-	if !i.On && u.tick[k].Value {
-		said = "Выбран. Уровень виден, когда это окно активно, и во время записи"
-	}
-	if s.On && !i.On {
-		said = "Не записывается. Галочки меняются, когда запись остановлена"
-	}
-	return box(gtx, colCard, colBorder, 12, func(gtx layout.Context) layout.Dimensions {
-		gtx.Constraints.Min.X = gtx.Constraints.Max.X
-		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				if s.On {
-					gtx = gtx.Disabled()
-				}
-				cb := material.CheckBox(u.th, &u.tick[k], name)
-				cb.TextSize, cb.Font.Weight = 17, font.SemiBold
-				return cb.Layout(gtx)
-			}),
-			gap(6),
-			layout.Rigid(func(gtx layout.Context) layout.Dimensions { return meter(gtx, u.level[k], colOK) }),
-			gap(6),
-			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return layout.Flex{}.Layout(gtx,
-					layout.Rigid(u.label(said, 13, c, font.Normal)),
-					layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-						if i.Device == "" || gtx.Constraints.Max.X < gtx.Dp(60) {
-							return layout.Dimensions{}
-						}
-						l := material.Label(u.th, 13, "  ·  "+i.Device)
-						l.Color, l.MaxLines = colMuted, 1
-						return l.Layout(gtx)
-					}))
-			}),
-		)
-	})
-}
-
 // bar - a peak as the length of the bar: -60 dB … 0 dB.
 func bar(peak float64) float64 {
 	if peak <= 0 {
@@ -645,41 +651,6 @@ func meter(gtx layout.Context, v float64, c color.NRGBA) layout.Dimensions {
 	return layout.Dimensions{Size: size}
 }
 
-func (u *UI) button(gtx layout.Context, b *widget.Clickable, s string, ground color.NRGBA, on bool) layout.Dimensions {
-	if !on {
-		gtx = gtx.Disabled()
-	}
-	st := material.Button(u.th, b, s)
-	st.Background, st.TextSize, st.Font.Weight = ground, 16, font.SemiBold
-	st.CornerRadius, st.Inset = 8, layout.UniformInset(12)
-	return st.Layout(gtx)
-}
-
-func (u *UI) flat(gtx layout.Context, b *widget.Clickable, s string) layout.Dimensions {
-	st := material.Button(u.th, b, s)
-	st.Background, st.Color, st.TextSize = color.NRGBA{}, colAccent, 14
-	st.CornerRadius, st.Inset = 6, layout.UniformInset(6)
-	return st.Layout(gtx)
-}
-
-func (u *UI) buttons(gtx layout.Context, s engine.Status, busy bool) layout.Dimensions {
-	if !s.On {
-		return u.button(gtx, &u.rec, "Записать", colRed, !busy && (u.tick[0].Value || u.tick[1].Value))
-	}
-	pause := "Пауза"
-	if s.Paused {
-		pause = "Продолжить"
-	}
-	return layout.Flex{}.Layout(gtx,
-		layout.Flexed(1, full(func(gtx layout.Context) layout.Dimensions {
-			return u.button(gtx, &u.pause, pause, colMuted, !busy && s.Err == nil)
-		})),
-		gap(8),
-		layout.Flexed(1, full(func(gtx layout.Context) layout.Dimensions {
-			return u.button(gtx, &u.rec, "Остановить", colRed, !busy)
-		})))
-}
-
 func (u *UI) said(gtx layout.Context, note string, bad bool) layout.Dimensions {
 	if note == "" {
 		return layout.Dimensions{}
@@ -694,36 +665,6 @@ func (u *UI) said(gtx layout.Context, note string, bad bool) layout.Dimensions {
 				layout.Flexed(1, full(u.label(note, 14, c, font.Normal))),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions { return u.flat(gtx, &u.hide, "Скрыть") }))
 		})
-	})
-}
-
-func (u *UI) recordings(gtx layout.Context, files []file) layout.Dimensions {
-	if len(files) == 0 {
-		return u.label("Пока нет ни одной записи", 14, colMuted, font.Normal)(gtx)
-	}
-	return material.List(u.th, &u.list).Layout(gtx, len(files), func(gtx layout.Context, i int) layout.Dimensions {
-		f := files[i]
-		b := u.rows[f.path]
-		if b == nil {
-			b = new(widget.Clickable)
-			u.rows[f.path] = b
-		}
-		return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-			layout.Flexed(1, full(func(gtx layout.Context) layout.Dimensions {
-				return material.Clickable(gtx, b, func(gtx layout.Context) layout.Dimensions {
-					semantic.DescriptionOp("Прослушать " + f.name).Add(gtx.Ops)
-					return layout.UniformInset(8).Layout(gtx, full(func(gtx layout.Context) layout.Dimensions {
-						return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-								l := material.Label(u.th, 14, f.name)
-								l.MaxLines = 1
-								return l.Layout(gtx)
-							}),
-							layout.Rigid(u.label(about(f), 12, colMuted, font.Normal)))
-					}))
-				})
-			})),
-			layout.Rigid(func(gtx layout.Context) layout.Dimensions { return u.rowEnd(gtx, f) }))
 	})
 }
 

@@ -19,7 +19,9 @@ import (
 	"golang.org/x/sys/windows"
 
 	"aidevance-recorder/engine"
+	"aidevance-recorder/play"
 	"aidevance-recorder/speech"
+	"aidevance-recorder/tray"
 	"aidevance-recorder/ui"
 	"aidevance-recorder/wasapi"
 )
@@ -32,6 +34,7 @@ type settings struct {
 	Folder   string               `json:"folder,omitempty"` // "" - Desktop\Записи встреч
 	Text     speech.Lang          `json:"text"`             // the text wanted after a recording: "ru", "en", ""
 	Langs    map[speech.Lang]bool `json:"langs,omitempty"`  // the languages used here
+	Told     bool                 `json:"told,omitempty"`   // that a closed window is in the tray
 }
 
 var (
@@ -77,9 +80,11 @@ func run(dir string) {
 	if b, err := os.ReadFile(file); err == nil {
 		_ = json.Unmarshal(b, &set)
 	}
+	usual := filepath.Join(desktop(), "Записи встреч")
 	folder := set.Folder
 	if folder == "" {
-		folder = filepath.Join(desktop(), "Записи встреч")
+		folder = usual
+		_ = os.MkdirAll(folder, 0o755) // a failure is told of when a recording begins
 	}
 	var fonts [][]byte
 	for _, n := range []string{"segoeui.ttf", "seguisb.ttf"} {
@@ -100,12 +105,21 @@ func run(dir string) {
 	store := speech.Shared()
 	go store.Sweep()
 	var u *ui.UI
+	win := &window{}
 	u = ui.New(ui.Config{
 		Engine: engine.New(wasapi.Clock, wasapi.Microphone(), wasapi.Computer()), Version: version, Folder: folder,
 		Mic: set.Mic, Computer: set.Computer, Denied: wasapi.ErrDenied, Fonts: fonts,
 		Save: func(mic, computer bool) {
 			save(func() { set.Mic, set.Computer = mic, computer })
 		},
+		Usual: usual, SaveFolder: func(dir string) {
+			if strings.EqualFold(dir, usual) {
+				dir = ""
+			}
+			save(func() { set.Folder = dir })
+		},
+		PickFolder: func(now string) (string, error) { return pickFolder(win.handle(), now) },
+		Player:     &play.Player{}, Show: win.show, Tell: func(s string) { win.say(s) },
 		Copy: copyText, Speech: models{store}, Lang: set.Text, Langs: set.Langs,
 		SaveText: func(l speech.Lang, on map[speech.Lang]bool) { save(func() { set.Text, set.Langs = l, on }) },
 		Open: func(path string) error {
@@ -121,18 +135,32 @@ func run(dir string) {
 		},
 		View: func(e event.Event) {
 			if v, ok := e.(app.Win32ViewEvent); ok && v.HWND != 0 {
-				guardClose(v.HWND, u.MayClose)
+				win.set(v.HWND)
+				guardClose(v.HWND, func() bool {
+					if u.Leaving() || !win.inTray() {
+						return u.MayClose()
+					}
+					win.hide()
+					save(func() {
+						if !set.Told {
+							win.say("Программа осталась здесь. Щелчок по значку откроет окно, правая кнопка — меню.")
+						}
+						set.Told = true
+					})
+					return false
+				})
 			}
 		},
 	})
-	go one.on("open", u.Raise)
-	go one.on("quit", func() { // an installer of a new version
-		if u.MayClose() {
-			u.Close()
-		}
-	})
+	win.icon, _ = tray.New(1, ui.Title, win.show, func() []tray.Item { return trayMenu(u, win) })
+	go win.follow(u)
+	go one.on("open", win.show)
+	go one.on("quit", u.Quit) // an installer of a new version
 	go func() {
 		u.Run()
+		if win.icon != nil {
+			win.icon.Remove()
+		}
 		os.Exit(0)
 	}()
 	app.Main()

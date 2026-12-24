@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -171,7 +172,11 @@ func (s Store) sweep(dir string) {
 	}
 }
 
-var client = &http.Client{Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, ResponseHeaderTimeout: 30 * time.Second,
+// proxyFor a request - the system's way to the network; the tests have their own.
+var proxyFor = systemProxy
+
+var client = &http.Client{Transport: &http.Transport{
+	Proxy: func(r *http.Request) (*url.URL, error) { return proxyFor(r) }, DisableKeepAlives: true, ResponseHeaderTimeout: 30 * time.Second,
 	TLSHandshakeTimeout: 20 * time.Second}} // it waits for an answer, not for the whole of a long download
 
 // Store - the folder every AIDevance program keeps the models in, and finds them in: what one has downloaded no other
@@ -256,11 +261,15 @@ func (s Store) download(ctx context.Context, p Package, to string, progress func
 	}
 	r, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("не скачивается: %w", err)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		via, _ := proxyFor(req)
+		return explain(err, via)
 	}
 	defer r.Body.Close()
 	if r.StatusCode != http.StatusOK {
-		return fmt.Errorf("не скачивается: сервер ответил %s", r.Status)
+		return fmt.Errorf("GitHub, откуда скачивается модель, ответил ошибкой: %s", r.Status)
 	}
 	f, err := os.Create(to)
 	if err != nil {
@@ -287,7 +296,7 @@ func (s Store) download(ctx context.Context, p Package, to string, progress func
 			break
 		}
 		if err != nil {
-			return fmt.Errorf("связь прервалась: %w", err)
+			return fmt.Errorf("связь прервалась, поставьте галочку снова: %w", err)
 		}
 	}
 	if n != p.Size || hex.EncodeToString(h.Sum(nil)) != p.SHA256 {

@@ -107,7 +107,7 @@ func (r *rig) record(d time.Duration) string {
 func TestDownloadByTick(t *testing.T) {
 	s := &store{here: map[speech.Lang]bool{}, slow: make(chan struct{})}
 	r := textRig(t, s)
-	r.press("Включить…")
+	r.press("Включить голос в текст…")
 	r.see("Галочка скачает модель: 51 МБ")
 	r.press("Русская расшифровка")
 	r.see("Скачивается: 34 %")
@@ -116,7 +116,6 @@ func TestDownloadByTick(t *testing.T) {
 	if r.lang != speech.Russian || !r.langs[speech.Russian] || r.langs[speech.English] {
 		t.Errorf("kept: %q %v", r.lang, r.langs)
 	}
-	r.press("← Назад")
 	r.see("Русский")
 	if r.seen("English") {
 		t.Error("a language that is not here is offered")
@@ -126,7 +125,7 @@ func TestDownloadByTick(t *testing.T) {
 func TestDownloadStoppedOrFailed(t *testing.T) {
 	s := &store{here: map[speech.Lang]bool{}, slow: make(chan struct{})}
 	r := textRig(t, s)
-	r.press("Включить…")
+	r.press("Включить голос в текст…")
 	r.press("Английская расшифровка")
 	r.see("Скачивается")
 	r.press("Отменить")
@@ -147,8 +146,8 @@ func TestDictation(t *testing.T) {
 	r := textRig(t, &store{here: map[speech.Lang]bool{}}, speech.Russian)
 	r.press("Русский")
 	p := r.record(1500 * time.Millisecond)
-	r.until("the text page", func() bool { return r.u.text.page == "text" })
-	r.press("Скопировать")
+	r.see("Проверка связи.")
+	r.press("Скопировать текст")
 	if r.copied != "Проверка связи." {
 		t.Errorf("copied %q", r.copied)
 	}
@@ -156,9 +155,8 @@ func TestDictation(t *testing.T) {
 	if err != nil || string(b) != "\ufeffПроверка связи.\r\n" {
 		t.Errorf("%q, %v", b, err)
 	}
-	r.see("Язык расшифровки: русский")
-	r.press("← Назад")
-	r.see("Записать")
+	r.see("язык: русский")
+	r.see("есть текст")
 }
 
 // Р5: the language is the person's choice: with two of them an old recording asks; «Нет» makes no text by itself.
@@ -171,10 +169,10 @@ func TestAskLanguage(t *testing.T) {
 		t.Fatal("a text nobody asked for")
 	}
 	r.press("Скрыть")
-	r.press("В текст")
+	r.press("Сделать текст")
 	r.see("На каком языке запись?")
 	r.press("Отмена")
-	r.press("В текст")
+	r.press("Сделать текст")
 	r.u.mu.Lock()
 	en := r.u.dlg.buttons[1]
 	r.u.mu.Unlock()
@@ -192,7 +190,8 @@ func TestAskLanguage(t *testing.T) {
 func TestErase(t *testing.T) {
 	s := &store{here: map[speech.Lang]bool{}}
 	r := textRig(t, s, speech.Russian)
-	r.press("Настроить")
+	r.press("Меню")
+	r.press("Настройки")
 	r.press("Стереть модель с диска")
 	r.see("во всех программах AIDevance")
 	r.press("Отмена")
@@ -223,7 +222,7 @@ func TestCloseWhileText(t *testing.T) {
 		t.Fatal("closed in the middle of a text")
 	}
 	r.press("Дождаться текста")
-	r.press("Стоп")
+	r.press("Остановить расшифровку")
 	close(s.slow)
 	r.until("the work ended", func() bool { r.u.mu.Lock(); defer r.u.mu.Unlock(); return len(r.u.text.jobs) == 0 })
 	if textOf(p) != "" {
@@ -234,5 +233,106 @@ func TestCloseWhileText(t *testing.T) {
 	}
 	if !r.u.MayClose() {
 		t.Error("does not close")
+	}
+}
+
+// The right side: the sound and the text of the recording that is chosen; a time in the text is a place in the sound.
+func TestMeeting(t *testing.T) {
+	r := textRig(t, &store{here: map[speech.Lang]bool{}}, speech.Russian)
+	dir := r.u.where()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	put := func(name, s string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	a := put("Встреча 2020-12-16 14-12.ogg", "")
+	put("Встреча 2020-12-16 14-12 — текст (русский).txt", "\ufeff[0:00:05] Микрофон: Добрый день.\r\n\r\n[0:01:10] Компьютер: Здравствуйте, коллеги.\r\n")
+	b := put("Встреча 2020-12-17 09-30-00.ogg", "")
+	put("Вебинар — расшифровка.md", "# Вебинар\n\n**Запись:** «Встреча 2020-12-17 09-30-00.ogg»\n\n[00:00:07] Чужой текст.\n")
+	r.u.scan()
+	r.press("16 декабря 2020, 14:12")
+	r.see("Здравствуйте, коллеги.")
+	if r.seen("Микрофон: ") {
+		t.Error("who speaks is said twice")
+	}
+	r.press("Слушать с 0:01:10")
+	if r.tape.path != a || r.tape.at != 70*time.Second || !r.tape.on {
+		t.Errorf("played %+v", r.tape)
+	}
+	r.press("17 декабря 2020, 09:30")
+	r.see("Чужой текст.")
+	r.see("Текст взят из файла «Вебинар — расшифровка.md»")
+	if r.tape.on {
+		t.Error("the sound of another recording goes on")
+	}
+	if r.u.sel != b {
+		t.Error(r.u.sel)
+	}
+}
+
+// Another folder: kept, shown, recorded to; one that cannot be written to is refused.
+func TestFolder(t *testing.T) {
+	r := textRig(t, &store{here: map[speech.Lang]bool{}})
+	r.pick = filepath.Join(t.TempDir(), "Другая")
+	r.press("Меню")
+	r.press("Настройки")
+	r.press("Выбрать другую…")
+	r.until("the folder", func() bool { return r.u.where() == r.pick })
+	r.until("kept", func() bool { return r.dir == r.pick })
+	r.see("Новые записи пойдут сюда")
+	if p := r.record(300 * time.Millisecond); filepath.Dir(p) != r.pick {
+		t.Errorf("recorded to %s", p)
+	}
+	was := r.pick
+	r.pick = filepath.Join(was, "a.txt", "нет")
+	if err := os.WriteFile(filepath.Join(was, "a.txt"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r.press("Меню")
+	r.press("Настройки")
+	r.press("Выбрать другую…")
+	r.see("нельзя записывать")
+	if r.u.where() != was {
+		t.Error("a bad folder was taken")
+	}
+	r.press("Вернуть обычную")
+	r.until("the usual folder", func() bool { _, err := os.Stat(r.u.c.Usual); return err == nil && r.dir == r.u.c.Usual })
+}
+
+// The tray's menu does what the ticks do.
+func TestTrayLangs(t *testing.T) {
+	s := &store{here: map[speech.Lang]bool{}}
+	r := textRig(t, s, speech.English)
+	r.frame()
+	l := r.u.LangStates()
+	if len(l) != 2 || l[0].On || l[0].Name != "Русская расшифровка — скачать, 51 МБ" || !l[1].On {
+		t.Fatalf("%+v", l)
+	}
+	l[0].Do()
+	r.until("downloaded", func() bool {
+		l := r.u.LangStates()
+		return l[0].On && l[0].Name == "Русская расшифровка"
+	})
+	l[1].Do()
+	r.until("switched off", func() bool { return !r.u.LangStates()[1].On })
+	if len(s.erased) != 0 {
+		t.Error("erased")
+	}
+}
+
+func TestTitle(t *testing.T) {
+	now := time.Date(2026, 12, 24, 11, 0, 0, 0, time.Local)
+	for name, want := range map[string]string{
+		"Встреча 2026-12-24 10-18-33": "Сегодня, 10:18", "Встреча 2026-12-23 19-00-22": "Вчера, 19:00",
+		"Встреча 2026-12-16 14-12": "16 декабря, 14:12", "Встреча 2025-01-02 03-04-05": "2 января 2025, 03:04", "Планёрка": "Планёрка",
+	} {
+		if s := titleOf(name, now); s != want {
+			t.Errorf("%s: %s", name, s)
+		}
 	}
 }

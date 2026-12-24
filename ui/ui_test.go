@@ -6,6 +6,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -50,7 +51,23 @@ func (f fake) Run(stop <-chan struct{}, got func(engine.Block), state func(engin
 }
 
 // rig - the window without a window: its frames are laid out, its buttons are pressed where they are drawn.
+const rigW, rigH = 1000, 660 // dp
+
+// tape - a player with no sound.
+type tape struct {
+	path string
+	at   time.Duration
+	on   bool
+}
+
+func (p *tape) Play(path string, from time.Duration)        { p.path, p.at, p.on = path, from, true }
+func (p *tape) Stop()                                       { p.on = false }
+func (p *tape) State() (string, time.Duration, bool, error) { return p.path, p.at, p.on, nil }
+
 type rig struct {
+	tape   tape
+	dir    string // kept
+	pick   string // what the person picks in the system's window
 	t      *testing.T
 	u      *UI
 	r      input.Router
@@ -69,7 +86,8 @@ func newRig(t *testing.T, mic, pc fake, tm, tc bool) *rig {
 	r := &rig{t: t, dp: 1}
 	r.u = New(Config{Engine: engine.New(clock, mic, pc), Folder: filepath.Join(t.TempDir(), "Записи"), Mic: tm, Computer: tc,
 		Save: func(a, b bool) { r.saved = [2]bool{a, b} }, Open: func(p string) error { r.opened = append(r.opened, p); return nil },
-		Recording: func(on bool) { r.on = on }})
+		Recording: func(on bool) { r.on = on }, Player: &r.tape, Usual: filepath.Join(t.TempDir(), "Обычная"),
+		SaveFolder: func(d string) { r.dir = d }, PickFolder: func(string) (string, error) { return r.pick, nil }})
 	r.u.redraw, r.u.shut = func() {}, func() { r.shut = true }
 	t.Cleanup(func() { r.u.c.Engine.Stop() })
 	return r
@@ -78,7 +96,7 @@ func newRig(t *testing.T, mic, pc fake, tm, tc bool) *rig {
 func (r *rig) frame() {
 	r.ops.Reset()
 	gtx := layout.Context{Ops: &r.ops, Metric: unit.Metric{PxPerDp: float32(r.dp), PxPerSp: float32(r.dp)}, Now: time.Now(), Source: r.r.Source(),
-		Constraints: layout.Exact(image.Pt(480, 640).Mul(r.dp))}
+		Constraints: layout.Exact(image.Pt(rigW, rigH).Mul(r.dp))}
 	r.u.update(gtx, r.u.c.Engine.Status())
 	r.u.frame(gtx, r.u.c.Engine.Status())
 	r.r.Frame(&r.ops)
@@ -88,8 +106,10 @@ func (r *rig) frame() {
 func (r *rig) at(words string) (f32.Point, bool) {
 	r.frame() // what may be pressed is told to the router by a frame, and heard from the next one
 	r.frame()
-	for _, n := range r.r.AppendSemantics(nil) {
-		if strings.Contains(n.Desc.Label, words) || strings.Contains(n.Desc.Description, words) {
+	all := r.r.AppendSemantics(nil)
+	i := slices.IndexFunc(all, func(n input.SemanticNode) bool { return n.Desc.Label == words || n.Desc.Description == words })
+	for k, n := range all {
+		if k == i || i < 0 && (strings.Contains(n.Desc.Label, words) || strings.Contains(n.Desc.Description, words)) {
 			b := n.Desc.Bounds.Min.Add(image.Pt(6, 6).Mul(r.dp)) // the bounds of words reach to the edge of their room
 			return f32.Pt(float32(b.X), float32(b.Y)), true
 		}
@@ -154,10 +174,20 @@ func TestRecordByButtons(t *testing.T) {
 	if r.on {
 		t.Error("the system was not told of the end")
 	}
+	r.see("Сегодня, ")
 	r.press("Прослушать")
+	if r.tape.path != path || !r.tape.on || r.tape.at != 0 {
+		t.Errorf("played %+v, want %q", r.tape, path)
+	}
+	r.press("Приостановить звук")
+	if r.tape.on {
+		t.Error("it plays on")
+	}
+	r.press("В проигрывателе")
 	if len(r.opened) != 1 || r.opened[0] != path {
 		t.Errorf("opened %q, want %q", r.opened, path)
 	}
+	r.press("Меню")
 	r.press("Сайт AIDevance")
 	if len(r.opened) != 2 || r.opened[1] != Site {
 		t.Errorf("the site: %q", r.opened)
@@ -192,7 +222,8 @@ func TestListensInFront(t *testing.T) {
 	}
 	r.press("Записать")
 	r.until("recording", func() bool { return r.status().On && r.idle() })
-	r.u.front, r.u.left = false, time.Now().Add(-time.Minute)
+	r.u.front.Store(false)
+	r.u.left = time.Now().Add(-time.Minute)
 	r.frame()
 	if !on() {
 		t.Fatal("a recording lost its microphone")
@@ -273,8 +304,8 @@ func TestPicture(t *testing.T) {
 		}
 	}
 	r.u.th.Shaper = shaper(r.u.c.Fonts)
-	r.u.c.Version = "0.2.0"
-	w, err := headless.NewWindow(960, 1280)
+	r.u.c.Version = "0.3.0"
+	w, err := headless.NewWindow(rigW*2, rigH*2)
 	if err != nil {
 		t.Skip("no GPU here: ", err)
 	}
@@ -286,7 +317,7 @@ func TestPicture(t *testing.T) {
 		if err := w.Frame(&r.ops); err != nil {
 			t.Fatal(err)
 		}
-		m := image.NewRGBA(image.Rect(0, 0, 960, 1280))
+		m := image.NewRGBA(image.Rect(0, 0, rigW*2, rigH*2))
 		if err := w.Screenshot(m); err != nil {
 			t.Fatal(err)
 		}
@@ -318,17 +349,25 @@ func TestPicture(t *testing.T) {
 	r.u.text = newTextState(r.u.c)
 	r.press("Скрыть")
 	r.press("Русский")
-	r.press("Настроить")
+	r.press("Меню")
+	shot("menu.png")
+	r.press("Настройки")
 	r.press("Английская расшифровка")
-	shot("models.png")
+	shot("settings.png")
 	r.press("← Назад")
 	r.u.toText(r.u.files[0].path, speech.Russian, false)
 	r.see("в текст…")
 	shot("text-main.png")
 	close(s.slow)
 	r.until("no work", func() bool { r.u.mu.Lock(); defer r.u.mu.Unlock(); return len(r.u.text.jobs) == 0 })
-	if f := os.Getenv("RECORDER_SHOT_TEXT"); f != "" {
-		r.u.show(f)
+	if d := os.Getenv("RECORDER_SHOT_DIR"); d != "" { // recordings and texts made up for the picture
+		r.press("Скрыть")
+		r.u.setFolder(d)
+		r.see("16 декабря")
+		r.press("Скрыть")
+		r.press("16 декабря")
+		r.see("Осталось три вещи")
+		r.tape = tape{path: r.u.sel, at: 72 * time.Second}
 		shot("text.png")
 	}
 }

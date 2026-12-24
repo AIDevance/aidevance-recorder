@@ -15,11 +15,9 @@ import (
 
 	"gioui.org/font"
 	"gioui.org/layout"
-	"gioui.org/unit"
 	"gioui.org/widget"
 	"gioui.org/widget/material"
 
-	"aidevance-recorder/engine"
 	"aidevance-recorder/speech"
 	"aidevance-recorder/transcribe"
 )
@@ -73,19 +71,19 @@ type textState struct {
 	lang    speech.Lang // the text wanted after a recording
 	pick    map[speech.Lang]*widget.Clickable
 	jobs    []*job
-	page    string // "" - the main one, "models", "text"
+	page    string // "" - a recording, "settings"
 	back    widget.Clickable
 	setup   widget.Clickable
-	scroll  widget.List
-	words   widget.Editor
-	shown   string // the text file on the page «text»
+	scroll  widget.List       // of the text
+	set     widget.List       // of the settings
+	doc     *doc              // the text of the chosen recording
+	others  map[string]string // texts made elsewhere, by the recording
 	copy    widget.Clickable
 	open    widget.Clickable
 	again   widget.Clickable
 	copied  time.Time
 	toText  map[string]*widget.Clickable // the rows' buttons, by the recording
 	stopJob map[string]*widget.Clickable
-	load    *string // a text to be put on the page by the next frame
 }
 
 func newTextState(c Config) textState {
@@ -103,8 +101,7 @@ func newTextState(c Config) textState {
 		}
 		t.models[l], t.pick[l] = m, &widget.Clickable{}
 	}
-	t.words.ReadOnly = true
-	t.scroll.Axis = layout.Vertical
+	t.scroll.Axis, t.set.Axis = layout.Vertical, layout.Vertical
 	return t
 }
 
@@ -174,13 +171,24 @@ func (u *UI) install(l speech.Lang) {
 		case err != nil:
 			m.err = err.Error()
 			m.tick.Value = false
+			defer u.tell("Модель не скачалась. " + m.err)
 		case u.text.lang == none: // the first language: it was downloaded to be used
 			u.text.lang = l
+		}
+		if err == nil {
+			defer u.tell("Модель скачана: " + langOf[l] + ". Записи будут превращаться в текст.")
 		}
 		u.keep()
 		u.mu.Unlock()
 		u.redraw()
 	}()
+}
+
+// tell beside the tray's icon, when the window is not looked at.
+func (u *UI) tell(s string) {
+	if u.c.Tell != nil && !u.front.Load() {
+		u.c.Tell(s)
+	}
 }
 
 func (u *UI) erase(l speech.Lang) {
@@ -259,9 +267,11 @@ func (u *UI) work() {
 		case err != nil:
 			u.say(true, "Текст не получился: "+err.Error()+". Запись «"+name+"» цела.")
 		case j.auto && x.Dictation() && !u.c.Engine.Status().On:
-			u.show(textFile(j.path, j.lang)) // a dictation: its text is what was wanted
+			u.choose(j.path) // a dictation: its text is what was wanted
+			u.tell("Текст готов: " + titleOf(name, time.Now()))
 		default:
-			u.say(false, "Текст готов: "+name)
+			u.say(false, "Текст готов: "+titleOf(name, time.Now()))
+			u.tell("Текст готов: " + titleOf(name, time.Now()))
 		}
 		u.scan()
 		u.redraw()
@@ -292,28 +302,6 @@ func (u *UI) transcribe(ctx context.Context, j *job) (x transcribe.Text, err err
 	return x, os.Rename(to+".part", to)
 }
 
-// show a text file on its page.
-func (u *UI) show(file string) {
-	b, err := os.ReadFile(file)
-	if err != nil {
-		u.say(true, "Текст не открылся: "+err.Error())
-		return
-	}
-	s := strings.TrimSpace(strings.ReplaceAll(strings.TrimPrefix(string(b), "\ufeff"), "\r\n", "\n"))
-	u.mu.Lock()
-	u.text.load, u.text.shown, u.text.page = &s, file, "text"
-	u.mu.Unlock()
-	u.redraw()
-}
-
-// recordingOf the text file shown.
-func recordingOf(text string) string {
-	if i := strings.LastIndex(text, " — текст ("); i > 0 {
-		return text[:i] + ".ogg"
-	}
-	return ""
-}
-
 // wantText of a recording: in the only language there is, or the person is asked.
 func (u *UI) wantText(path string) {
 	u.mu.Lock()
@@ -321,7 +309,7 @@ func (u *UI) wantText(path string) {
 	u.mu.Unlock()
 	switch len(ls) {
 	case 0:
-		u.text.page = "models"
+		u.text.page = "settings"
 	case 1:
 		u.toText(path, ls[0], false)
 	default:
@@ -339,11 +327,6 @@ func (u *UI) wantText(path string) {
 func (u *UI) updateText(gtx layout.Context) {
 	t := &u.text
 	u.mu.Lock()
-	if t.load != nil {
-		t.words.SetText(*t.load)
-		t.words.SetCaret(0, 0)
-		t.load, t.copied = nil, time.Time{}
-	}
 	if t.lang != none && !u.canUse(t.lang) && t.models[t.lang].cancel == nil { // erased or switched off
 		t.lang = none
 	}
@@ -359,7 +342,7 @@ func (u *UI) updateText(gtx layout.Context) {
 		}
 	}
 	for t.setup.Clicked(gtx) {
-		t.page = "models"
+		t.page = "settings"
 	}
 	for t.back.Clicked(gtx) {
 		t.page = ""
@@ -392,11 +375,7 @@ func (u *UI) updateText(gtx layout.Context) {
 	}
 	for path, b := range t.toText {
 		for b.Clicked(gtx) {
-			if f := textOf(path); f != "" {
-				u.show(f)
-			} else {
-				u.wantText(path)
-			}
+			u.wantText(path)
 		}
 	}
 	for path, b := range t.stopJob {
@@ -413,90 +392,35 @@ func (u *UI) updateText(gtx layout.Context) {
 			u.mu.Unlock()
 		}
 	}
+	u.mu.Lock()
+	d := t.doc
+	u.mu.Unlock()
 	for t.copy.Clicked(gtx) {
-		if err := u.c.Copy(t.words.Text()); err != nil {
+		if d == nil {
+			continue
+		}
+		if err := u.c.Copy(d.raw); err != nil {
 			u.say(true, "Не скопировалось: "+err.Error())
 		} else {
 			t.copied = time.Now()
 		}
 	}
 	for t.open.Clicked(gtx) {
-		if err := u.c.Open(t.shown); err != nil {
+		if d == nil {
+			continue
+		}
+		if err := u.c.Open(d.file); err != nil {
 			u.say(true, "Файл не открылся: "+err.Error())
 		}
 	}
 	for t.again.Clicked(gtx) {
-		t.page = ""
-		u.wantText(recordingOf(t.shown))
+		if d != nil {
+			u.wantText(d.recording)
+		}
 	}
 }
 
 // ---------- what is drawn ----------
-
-// textCard on the main page: whether a recording becomes a text, and in which language. It may be changed while recording.
-func (u *UI) textCard(gtx layout.Context) layout.Dimensions {
-	u.mu.Lock()
-	ls, lang := u.ready(), u.text.lang
-	u.mu.Unlock()
-	return box(gtx, colCard, colBorder, 10, func(gtx layout.Context) layout.Dimensions {
-		row := []layout.FlexChild{layout.Flexed(1, full(u.label("Голос в текст", 16, colText, font.SemiBold)))}
-		if len(ls) == 0 {
-			row = append(row, layout.Rigid(func(gtx layout.Context) layout.Dimensions { return u.flat(gtx, &u.text.setup, "Включить…") }))
-		} else {
-			for _, l := range append([]speech.Lang{none}, ls...) {
-				name := langName[l]
-				if l == none {
-					name = "Нет"
-				}
-				row = append(row, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return u.choice(gtx, u.text.pick[l], name, l == lang)
-				}), gap(4))
-			}
-			row = append(row, layout.Rigid(func(gtx layout.Context) layout.Dimensions { return u.flat(gtx, &u.text.setup, "Настроить") }))
-		}
-		return layout.Flex{Alignment: layout.Middle}.Layout(gtx, row...)
-	})
-}
-
-func (u *UI) choice(gtx layout.Context, b *widget.Clickable, s string, on bool) layout.Dimensions {
-	st := material.Button(u.th, b, s)
-	st.Background, st.Color = color.NRGBA{R: 0xe9, G: 0xed, B: 0xf2, A: 0xff}, colText
-	if on {
-		st.Background, st.Color = colAccent, colWhite
-	}
-	st.TextSize, st.CornerRadius, st.Inset = 14, 14, layout.Inset{Top: 5, Bottom: 5, Left: 11, Right: 11}
-	return st.Layout(gtx)
-}
-
-// rowEnd - the right end of a recording's row: its button «В текст» / «Текст», or how far the work is.
-func (u *UI) rowEnd(gtx layout.Context, f file) layout.Dimensions {
-	if u.c.Speech == nil || f.length == 0 {
-		return layout.Dimensions{}
-	}
-	said := ""
-	u.mu.Lock()
-	for _, j := range u.text.jobs {
-		if j.path == f.path {
-			said = "в очереди"
-			if j.cancel != nil {
-				said = fmt.Sprintf("в текст… %d %%", int(j.done*100))
-			}
-		}
-	}
-	u.mu.Unlock()
-	if said == "" {
-		name := "В текст"
-		if f.text {
-			name = "Текст"
-		}
-		return u.flat(gtx, press(u.text.toText, f.path), name)
-	}
-	return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-		layout.Rigid(u.label(said, 13, colOK, font.SemiBold)),
-		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return u.flat(gtx, press(u.text.stopJob, f.path), "Стоп")
-		}))
-}
 
 func press(m map[string]*widget.Clickable, k string) *widget.Clickable {
 	if m[k] == nil {
@@ -505,45 +429,7 @@ func press(m map[string]*widget.Clickable, k string) *widget.Clickable {
 	return m[k]
 }
 
-func (u *UI) top(title string) layout.Widget {
-	return func(gtx layout.Context) layout.Dimensions {
-		return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-			layout.Rigid(func(gtx layout.Context) layout.Dimensions { return u.flat(gtx, &u.text.back, "← Назад") }),
-			gap(8),
-			layout.Flexed(1, full(func(gtx layout.Context) layout.Dimensions {
-				l := material.Label(u.th, 17, title)
-				l.Font.Weight, l.MaxLines = font.SemiBold, 1
-				return l.Layout(gtx)
-			})))
-	}
-}
-
-// strip - a recording goes on while another page is open: that is seen on every page.
-func (u *UI) strip(gtx layout.Context, s engine.Status) layout.Dimensions {
-	if !s.On {
-		return layout.Dimensions{}
-	}
-	return layout.Inset{Bottom: 8}.Layout(gtx, full(u.label("●  Идёт запись "+Clock(s.Length), 14, colRed, font.SemiBold)))
-}
-
-func (u *UI) modelsPage(gtx layout.Context, s engine.Status) layout.Dimensions {
-	in := []layout.Widget{
-		u.label("После записи встречи или диктовки программа сама напишет текст. Звук никуда не отправляется: расшифровка идёт на этом компьютере.", 14, colText, font.Normal),
-	}
-	for _, l := range langs {
-		in = append(in, func(gtx layout.Context) layout.Dimensions { return u.modelCard(gtx, l) })
-	}
-	in = append(in, u.label("Каждая модель знает только один язык. Язык записи вы выбираете сами: на чужом языке модель может написать слова, которых никто не говорил.", 13, colMuted, font.Normal),
-		u.label("Модели общие для программ AIDevance: что скачала одна, остальные находят сами. Если снять галочку, эта программа перестанет пользоваться моделью, но с диска она не сотрётся.", 13, colMuted, font.Normal))
-	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-		layout.Rigid(func(gtx layout.Context) layout.Dimensions { return u.strip(gtx, s) }),
-		layout.Rigid(u.top("Голос в текст")), gap(10),
-		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-			return material.List(u.th, &u.text.scroll).Layout(gtx, len(in), func(gtx layout.Context, i int) layout.Dimensions {
-				return layout.Inset{Bottom: 12}.Layout(gtx, full(in[i]))
-			})
-		}))
-}
+func percent(v float64) string { return fmt.Sprintf("%d %%", int(v*100)) }
 
 func megabytes(n int64) string { return fmt.Sprintf("%d МБ", (n+999_999)/1_000_000) }
 
@@ -586,46 +472,12 @@ func (u *UI) modelCard(gtx layout.Context, l speech.Lang) layout.Dimensions {
 				}))
 		} else if here {
 			in = append(in, gap(4), layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				gtx.Constraints.Min.X = 0
 				return u.flat(gtx, &m.erase, "Стереть модель с диска")
 			}))
 		}
 		return layout.Flex{Axis: layout.Vertical}.Layout(gtx, in...)
 	})
-}
-
-func (u *UI) textPage(gtx layout.Context, s engine.Status) layout.Dimensions {
-	name := strings.TrimSuffix(filepath.Base(u.text.shown), ".txt")
-	lang := ""
-	if i := strings.LastIndex(name, " — текст ("); i > 0 {
-		name, lang = name[:i], strings.TrimSuffix(name[i+len(" — текст ("):], ")")
-	}
-	copied := "Скопировать"
-	if time.Since(u.text.copied) < 3*time.Second {
-		copied = "Скопировано ✓"
-	}
-	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-		layout.Rigid(func(gtx layout.Context) layout.Dimensions { return u.strip(gtx, s) }),
-		layout.Rigid(u.top(name)), gap(4),
-		layout.Rigid(u.label("Язык расшифровки: "+lang+". Модель может ошибаться в словах и знаках.", 13, colMuted, font.Normal)), gap(8),
-		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-			gtx.Constraints.Min = gtx.Constraints.Max
-			return box(gtx, colCard, colBorder, 12, func(gtx layout.Context) layout.Dimensions {
-				e := material.Editor(u.th, &u.text.words, "")
-				e.TextSize, e.LineHeightScale = unit.Sp(15), 1.3
-				return e.Layout(gtx)
-			})
-		}), gap(10),
-		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-				layout.Flexed(1, full(func(gtx layout.Context) layout.Dimensions {
-					return u.button(gtx, &u.text.copy, copied, colAccent, true)
-				})),
-				gap(8),
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return u.flat(gtx, &u.text.open, "Открыть файл")
-				}),
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions { return u.flat(gtx, &u.text.again, "Заново") }))
-		}))
 }
 
 // ---------- a question over the window ----------

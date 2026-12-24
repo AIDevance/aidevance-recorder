@@ -1,6 +1,7 @@
 //go:build ignore
 
-// The icon: an orange microphone on AIDevance's black tile -> brand/recorder.ico and brand/recorder-512.png.
+// The icon: an orange microphone on AIDevance's black tile -> brand/recorder.ico and brand/recorder-512.png; for the tray
+// the same on red while a recording is on (brand/recording.ico), a pause on amber (brand/paused.ico).
 // go run tools/icon.go
 package main
 
@@ -20,7 +21,19 @@ func rr(x, y, cx, cy, hw, hh, r float64) float64 {
 	return math.Hypot(max(dx, 0), max(dy, 0)) + min(max(dx, dy), 0) - r
 }
 
-func draw(n int) *image.NRGBA {
+// look of a tile: its ground, what is drawn on it, whether that is the sign of a pause.
+type look struct {
+	ground, sign [3]float64
+	pause        bool
+}
+
+var (
+	plain     = look{[3]float64{0x0b, 0x0b, 0x0b}, [3]float64{0xff, 0x86, 0}, false}
+	recording = look{[3]float64{0xd3, 0x1b, 0x1b}, [3]float64{0xff, 0xff, 0xff}, false}
+	paused    = look{[3]float64{0xff, 0xb3, 0}, [3]float64{0x0b, 0x0b, 0x0b}, true}
+)
+
+func draw(n int, l look) *image.NRGBA {
 	m := image.NewNRGBA(image.Rect(0, 0, n, n))
 	s := float64(n) / 100
 	cover := func(d float64) float64 { return min(1, max(0, 0.5-d*s)) }
@@ -36,35 +49,43 @@ func draw(n int) *image.NRGBA {
 			stem := rr(x, y, 50, 72, 3, 8, 1)
 			foot := rr(x, y, 50, 81, 13, 3, 3)
 			o := cover(min(mic, arc, stem, foot))
-			c := func(a, b float64) uint8 { return uint8(a + (b-a)*o + 0.5) }
-			m.SetNRGBA(px, py, color.NRGBA{c(0x0b, 0xff), c(0x0b, 0x86), c(0x0b, 0), uint8(tile*255 + 0.5)})
+			if l.pause {
+				o = cover(min(rr(x, y, 35, 50, 9, 26, 3), rr(x, y, 65, 50, 9, 26, 3)))
+			}
+			c := func(k int) uint8 { return uint8(l.ground[k] + (l.sign[k]-l.ground[k])*o + 0.5) }
+			m.SetNRGBA(px, py, color.NRGBA{c(0), c(1), c(2), uint8(tile*255 + 0.5)})
 		}
 	}
 	return m
 }
 
-func enc(n int) []byte {
+func enc(n int, l look) []byte {
 	var b bytes.Buffer
-	if err := png.Encode(&b, draw(n)); err != nil {
+	if err := png.Encode(&b, draw(n, l)); err != nil {
 		panic(err)
 	}
 	return b.Bytes()
 }
 
-func main() {
+func ico(l look) []byte {
 	sizes := []int{16, 20, 24, 32, 40, 48, 64, 128, 256}
 	head := binary.LittleEndian.AppendUint16(nil, 0)
 	head = binary.LittleEndian.AppendUint16(head, 1)
 	head = binary.LittleEndian.AppendUint16(head, uint16(len(sizes)))
 	var body []byte
 	for _, n := range sizes {
-		p := enc(n)
+		p := enc(n, l)
 		head = append(head, byte(n), byte(n), 0, 0, 1, 0, 32, 0)
 		head = binary.LittleEndian.AppendUint32(head, uint32(len(p)))
 		head = binary.LittleEndian.AppendUint32(head, uint32(6+16*len(sizes)+len(body)))
 		body = append(body, p...)
 	}
-	for f, b := range map[string][]byte{"brand/recorder.ico": append(head, body...), "brand/recorder-512.png": enc(512)} {
+	return append(head, body...)
+}
+
+func main() {
+	for f, b := range map[string][]byte{"brand/recorder.ico": ico(plain), "brand/recorder-512.png": enc(512, plain),
+		"brand/recording.ico": ico(recording), "brand/paused.ico": ico(paused)} {
 		if err := os.WriteFile(f, b, 0o644); err != nil {
 			panic(err)
 		}
