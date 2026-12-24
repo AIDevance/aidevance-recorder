@@ -7,7 +7,7 @@ package main
 #include <shobjidl.h>
 
 // pick_folder: 1 - chosen, 0 - given up, -1 - failed.
-static int pick_folder(HWND owner, const wchar_t *title, const wchar_t *start, wchar_t *out, int n) {
+static int pick_folder(ULONG_PTR owner, const wchar_t *title, const wchar_t *start, wchar_t *out, int n) {
 	if (FAILED(CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE))) return -1;
 	int res = -1;
 	IFileOpenDialog *d = NULL;
@@ -21,7 +21,7 @@ static int pick_folder(HWND owner, const wchar_t *title, const wchar_t *start, w
 			IFileOpenDialog_SetFolder(d, it);
 			IShellItem_Release(it);
 		}
-		HRESULT r = IFileOpenDialog_Show(d, owner);
+		HRESULT r = IFileOpenDialog_Show(d, (HWND)owner);
 		if (r == HRESULT_FROM_WIN32(ERROR_CANCELLED)) res = 0;
 		else if (SUCCEEDED(r) && SUCCEEDED(IFileOpenDialog_GetResult(d, &it))) {
 			LPWSTR p = NULL;
@@ -60,7 +60,7 @@ func pickFolder(owner uintptr, now string) (string, error) {
 		return "", err
 	}
 	var out [1024]uint16
-	switch C.pick_folder(C.HWND(unsafe.Pointer(owner)), (*C.wchar_t)(unsafe.Pointer(title)), (*C.wchar_t)(unsafe.Pointer(start)),
+	switch C.pick_folder(C.ULONG_PTR(owner), (*C.wchar_t)(unsafe.Pointer(title)), (*C.wchar_t)(unsafe.Pointer(start)),
 		(*C.wchar_t)(unsafe.Pointer(&out[0])), C.int(len(out))) {
 	case 1:
 		return windows.UTF16ToString(out[:]), nil
