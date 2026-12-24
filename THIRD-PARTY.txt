@@ -1,4 +1,11 @@
-AIDevance Recorder contains the software below, under its own licences.
+AIDevance Recorder itself is under the GNU General Public License, version 3 (LICENSE); its source is
+https://github.com/AIDevance/aidevance-recorder
+
+It contains the software below, under its own licences. In the Android program there is also the speech engine:
+sherpa-onnx 1.13.8 (Apache License 2.0, below; source https://github.com/k2-fsa/sherpa-onnx/tree/v1.13.8) as its authors built
+it, with espeak-ng (GNU General Public License, version 3 or later; https://github.com/espeak-ng/espeak-ng), piper-phonemize (MIT),
+kaldifst, kaldi-decoder, simple-sentencepiece and OpenFst (Apache License 2.0) in it, and ONNX Runtime (MIT, Copyright (c) Microsoft
+Corporation; https://github.com/microsoft/onnxruntime, with its ThirdPartyNotices.txt). On Windows the engine is downloaded apart.
 
 === libopus 1.5.2 (https://opus-codec.org)
 
@@ -425,7 +432,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 
-=== sherpa-onnx (the C API header; the engine itself is downloaded with its own licences)
+=== sherpa-onnx (the C API header; on Android - the engine too)
 
 
                                  Apache License

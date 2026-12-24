@@ -3,8 +3,10 @@
 package main
 
 import (
+	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -19,7 +21,10 @@ import (
 	"aidevance-recorder/speech"
 	"aidevance-recorder/transcribe"
 	"aidevance-recorder/ui"
+	"aidevance-recorder/update"
 )
+
+var releases = update.Releases // a trial build looks elsewhere (RELEASES of droid/build-apk.sh)
 
 func main() {
 	dir, err := app.DataDir()
@@ -51,6 +56,11 @@ func main() {
 		asked = true
 		_ = droid.AskStart()
 	}
+	upd := &update.Updater{URL: releases, Version: version, Dir: filepath.Join(dir, "update"), Client: speech.Client, First: 10 * time.Second,
+		List: "latest-android.json", Ext: ".apk", Paid: droid.Mobile,
+		Quiet: func(asked bool) bool { return !u.Busy() && (asked || !u.InFront()) }, Changed: func() { u.Redraw() }}
+	upd.Install = func(path string) error { return droid.Install(path, upd.State().Release.Version, u.InFront()) }
+	upd.SetAuto(!set.Manual)
 	work := make(chan struct{}, 1)
 	u = ui.New(ui.Config{
 		Phone: true, Allow: allow,
@@ -66,18 +76,22 @@ func main() {
 			return err
 		},
 		Usual: folder, SaveFolder: func(string) {},
-		FolderName: func(p string) string { return lang.T("Documents → ", "Документы → ") + filepath.Base(p) },
+		FolderName: func(p string) string { return lang.T("Documents / ", "Документы / ") + filepath.Base(p) },
 		Player:     &play.Player{}, Tell: func(s string) { _ = droid.Tell(s) },
+		Updates: upd, SaveAuto: func(on bool) { save(func() { set.Manual = !on }) },
 		Copy: droid.Copy, Share: droid.Share, Recycle: erase,
 		SaveLang: func(l string) { save(func() { set.Window = l }); droid.Words(l) },
 		Speech:   models{store}, Lang: set.Text, Langs: set.Langs,
 		SaveText: func(l speech.Lang, on map[speech.Lang]bool) { save(func() { set.Text, set.Langs = l, on }) },
 		Now:      set.Now, SaveNow: func(on bool) { save(func() { set.Now = on }) },
 		Open: func(what string) error {
-			if filepath.IsAbs(what) {
-				return droid.View(what)
+			if !filepath.IsAbs(what) {
+				return droid.OpenURL(what)
 			}
-			return droid.OpenURL(what)
+			if i, err := os.Stat(what); err == nil && i.IsDir() {
+				return droid.OpenFolder(what)
+			}
+			return droid.View(what)
 		},
 		Recording: func(bool) { // the service is started while the window is in front: later Android gives it no microphone
 			select {
@@ -91,6 +105,9 @@ func main() {
 				if v.View != 0 {
 					_ = droid.Bars(ui.Ground)
 					droid.Untell()
+					if s := upd.State(); !s.At.IsZero() && time.Since(s.At) > 6*time.Hour { // while it slept nobody looked
+						go func() { _ = upd.Check(context.Background()) }()
+					}
 				}
 				if v.View != 0 && !asked && !droid.MicAllowed() {
 					allow()
@@ -99,8 +116,19 @@ func main() {
 		},
 	})
 	go follow(u, work)
+	if strings.Trim(version, "0123456789.") == "" { // a build without a version has nothing to compare
+		go upd.Run(context.Background())
+		go answered(u, upd)
+	}
 	go func() {
 		for a := range droid.Acts() {
+			why, no := strings.CutPrefix(a, "install-no:")
+			switch {
+			case no:
+				upd.Held(lang.T("The new version was not installed: ", "Новая версия не установилась: ") + why)
+			case a == "install-held":
+				upd.Held("")
+			}
 			switch a {
 			case "record":
 				u.PressRecord()
@@ -175,6 +203,19 @@ func follow(u *ui.UI, now <-chan struct{}) {
 			if err != nil {
 				println("work: " + err.Error())
 			}
+		}
+	}
+}
+
+// answered - the system's question about a new version was left without an answer (Home, Back): the window is in front again and
+// the program still lives, so nothing is being installed; its button comes back.
+func answered(u *ui.UI, upd *update.Updater) {
+	n := 0
+	for range time.Tick(time.Second) {
+		if upd.State().Phase != update.Installing || !u.InFront() {
+			n = 0
+		} else if n++; n == 10 {
+			upd.Held("")
 		}
 	}
 }

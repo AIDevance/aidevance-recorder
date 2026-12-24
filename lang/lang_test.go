@@ -22,7 +22,7 @@ func russian(s string) bool {
 func TestBothLanguages(t *testing.T) {
 	verbs := regexp.MustCompile(`%[-+0-9.]*[a-z]`)
 	free := map[string]bool{ // Russian by themselves, whatever the window's language is: names of files and folders, marks in a text
-		"Встреча ": true, "Встреча *.ogg": true, "Записи встреч": true, "Аудиозаписи": true, "Микрофон": true, "Компьютер": true,
+		"Встреча ": true, "Встреча *.ogg": true, "Записи встреч": true, "Аудиозаписи": true, "Микрофон": true, "Компьютер": true, "Телефон": true,
 		" — текст (": true, "русский": true, "английский": true, "*расшифровка": true, " — расшифровка": true,
 		"Русский": true, "Язык: English": true, "Language: Русский": true, "Language · Язык": true,
 	}

@@ -1,6 +1,7 @@
 #!/bin/sh
 # Builds the phone's program: sh droid/build-apk.sh <output.apk>. The number is VERSION's, as of the Windows build; droid/BUILD is
-# Android's own counter - it only grows, a build is installed only over a smaller one.
+# Android's own counter - it only grows, a build is installed only over a smaller one. RELEASES=<address> - a trial build that looks
+# for new versions there.
 # Needs the toolchain of droid/env.sh and the permanent signing key, outside the repository: SIGNKEY, SIGNPASS_FILE.
 set -e
 cd "$(dirname "$0")/.."
@@ -22,5 +23,5 @@ cp go.mod "$W/go.android.mod"; cp go.sum "$W/go.android.sum"
 printf '\nreplace gioui.org => %s\n' "$G" >> "$W/go.android.mod"
 GOGIO_SIGNPASS="$(cat "$SIGNPASS_FILE")" GOFLAGS="$GOFLAGS -modfile=$W/go.android.mod" "$W/gogio.exe" -target android -arch arm64 -minsdk 26 -appid com.aidevance.recorder \
 	-name "AIDevance Recorder" -version "$V.$N" -icon brand/recorder-512.png -manifestextra droid/manifest-extra.txt -libs "$SHERPA" \
-	-signkey "$SIGNKEY" -ldflags "-X main.version=$V" -o "$out" ./cmd/recorder
+	-signkey "$SIGNKEY" -ldflags "-X main.version=$V${RELEASES:+ -X main.releases=$RELEASES}" -o "$out" ./cmd/recorder
 ls -l "$out"

@@ -138,6 +138,7 @@ type UI struct {
 	rows       map[string]*row
 	level      [2]float64
 	front      atomic.Bool // the window is the active one
+	scanning   sync.Mutex
 	calm       atomic.Bool // nothing moves in the window: it is drawn once a second, not ten times
 	left       time.Time   // since when it is not
 
@@ -635,6 +636,8 @@ func (u *UI) update(gtx layout.Context, s engine.Status) {
 
 // scan the folder for the list of recordings (Л14).
 func (u *UI) scan() {
+	u.scanning.Lock() // one after another: a text may be ready while the end of its recording is still being listed
+	defer u.scanning.Unlock()
 	dir := u.where()
 	ents, _ := os.ReadDir(dir)
 	now := u.c.Engine.Status().Path
@@ -855,10 +858,8 @@ func about(f file) string {
 
 // question over the window, one at a time.
 func (u *UI) question(gtx layout.Context, d *dialog) {
-	u.scrim.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		paint.FillShape(gtx.Ops, colScrim, beyond(gtx)) // under the phone's own bars too
-		return layout.Dimensions{Size: gtx.Constraints.Max}
-	})
+	paint.FillShape(gtx.Ops, colScrim, beyond(gtx)) // under the phone's own bars too: beside the button, which is cut to its size
+	u.scrim.Layout(gtx, func(gtx layout.Context) layout.Dimensions { return layout.Dimensions{Size: gtx.Constraints.Max} })
 	layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		gtx.Constraints.Min = image.Point{}
 		gtx.Constraints.Max.X = min(gtx.Constraints.Max.X-gtx.Dp(32), gtx.Dp(380))

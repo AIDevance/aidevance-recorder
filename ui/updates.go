@@ -38,6 +38,9 @@ func (u *UI) Busy() bool {
 	return u.busy || u.dlg != nil || len(u.text.jobs) > 0
 }
 
+// InFront - the person sees the window.
+func (u *UI) InFront() bool { return u.front.Load() }
+
 // UpdateName - the item «update» of the menus, as it is now.
 func (u *UI) UpdateName() string {
 	switch s := u.c.Updates.State(); s.Phase {
@@ -116,6 +119,10 @@ func (u *UI) updateCard(gtx layout.Context) layout.Dimensions {
 	if s.Err != "" && !s.Checking {
 		said, c = s.Err, colRed
 	}
+	how := T("New versions come from GitHub and are installed when the program is not needed: its window is closed or behind others, or nobody has touched the computer for 2 minutes. Never while recording or making a text.", "Новые версии берутся с GitHub и ставятся, когда программа не нужна: окно закрыто или позади других, либо за компьютером никого нет 2 минуты. Во время записи и расшифровки — никогда.")
+	if u.c.Phone {
+		how = T("New versions come from GitHub: over Wi-Fi by themselves, over the mobile network by the button. They are installed when the window is closed, never while recording or making a text. The first time Android asks for your leave. After an update by the button open the program again.", "Новые версии берутся с GitHub: по Wi-Fi сами, по мобильной сети — кнопкой. Ставятся, когда окно закрыто, и никогда во время записи и расшифровки. В первый раз Android спросит разрешение. После обновления кнопкой откройте программу снова.")
+	}
 	return box(gtx, colCard, colBorder, 12, func(gtx layout.Context) layout.Dimensions {
 		gtx.Constraints.Min.X = gtx.Constraints.Max.X
 		in := []layout.FlexChild{layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -123,7 +130,7 @@ func (u *UI) updateCard(gtx layout.Context) layout.Dimensions {
 			cb.TextSize, cb.IconColor = 15, colAccent
 			return cb.Layout(gtx)
 		}), gap(4),
-			layout.Rigid(u.label(T("New versions come from GitHub and are installed when the program is not needed: its window is closed or behind others, or nobody has touched the computer for 2 minutes. Never while recording or making a text.", "Новые версии берутся с GitHub и ставятся, когда программа не нужна: окно закрыто или позади других, либо за компьютером никого нет 2 минуты. Во время записи и расшифровки — никогда."), 13, colMuted, font.Normal))}
+			layout.Rigid(u.label(how, 13, colMuted, font.Normal))}
 		if said != "" {
 			in = append(in, gap(8), layout.Rigid(u.label(said, 14, c, font.Normal)))
 		}

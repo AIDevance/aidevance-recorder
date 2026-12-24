@@ -111,6 +111,9 @@ func (u *UI) settings(gtx layout.Context) layout.Dimensions {
 			return layout.Inset{Left: 10, Right: 10, Top: 16, Bottom: 14}.Layout(gtx, full(func(gtx layout.Context) layout.Dimensions {
 				return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						if u.c.Phone { // its font has no such sign: a drawn one
+							return u.arrow(gtx)
+						}
 						return u.flat(gtx, &u.text.back, T("← Back", "← Назад"))
 					}), gap(8),
 					layout.Rigid(u.label(T("Settings", "Настройки"), 20, colText, font.Normal)))

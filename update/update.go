@@ -63,6 +63,9 @@ type Updater struct {
 	First   time.Duration // to the first look; 0 - as usual
 	Dir     string        // for the file
 	Client  *http.Client
+	List    string                // the file that names the version, "" - latest.json; a system with one of its own may be left out of a release
+	Ext     string                // of the program's file, "" - .exe
+	Paid    func() bool           // the network is paid by the megabyte: a file is taken by the button only; nil - never
 	Quiet   func(asked bool) bool // whether the program may be closed now
 	Install func(path string) error
 	Changed func()
@@ -71,6 +74,7 @@ type Updater struct {
 	auto bool
 	s    State
 	path string
+	held bool // the system did not take it without the person: not tried again until asked
 }
 
 var first, every, look = 5 * time.Minute, 6 * time.Hour, 10 * time.Second
@@ -170,7 +174,7 @@ func (u *Updater) Run(ctx context.Context) {
 func (u *Updater) clean() {
 	l, _ := filepath.Glob(filepath.Join(u.Dir, "AIDevance-Recorder-*"))
 	for _, f := range l {
-		v := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(f), "AIDevance-Recorder-"), ".exe")
+		v := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(f), "AIDevance-Recorder-"), u.ext())
 		if !number.MatchString(v) || !Newer(v, u.Version) {
 			_ = os.Remove(f)
 		}
@@ -201,13 +205,22 @@ func (u *Updater) Check(ctx context.Context) error {
 			s.Phase, s.Release, s.Asked = Latest, Release{}, false
 		case s.Phase != Ready || s.Release.Version != r.Version:
 			s.Phase, s.Release = Available, r
-			get = u.auto || s.Asked
+			get = u.auto && (u.Paid == nil || !u.Paid()) || s.Asked
 		}
 	})
 	if get {
 		go u.get()
 	}
 	return err
+}
+
+var errNone = errors.New("GitHub has no such file")
+
+func (u *Updater) ext() string {
+	if u.Ext == "" {
+		return ".exe"
+	}
+	return u.Ext
 }
 
 func (u *Updater) open(ctx context.Context, url string) (io.ReadCloser, error) {
@@ -221,6 +234,9 @@ func (u *Updater) open(ctx context.Context, url string) (io.ReadCloser, error) {
 	}
 	if r.StatusCode != http.StatusOK {
 		r.Body.Close()
+		if r.StatusCode == http.StatusNotFound {
+			return nil, errNone
+		}
 		return nil, fmt.Errorf("GitHub answered %s", r.Status)
 	}
 	return r.Body, nil
@@ -229,7 +245,14 @@ func (u *Updater) open(ctx context.Context, url string) (io.ReadCloser, error) {
 func (u *Updater) latest(ctx context.Context) (r Release, err error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	b, err := u.open(ctx, u.URL+"/latest/download/latest.json")
+	list := u.List
+	if list == "" {
+		list = "latest.json"
+	}
+	b, err := u.open(ctx, u.URL+"/latest/download/"+list)
+	if errors.Is(err, errNone) && u.List != "" { // the latest release is for the other systems
+		return Release{Version: u.Version}, nil
+	}
 	if err != nil {
 		return r, err
 	}
@@ -241,7 +264,7 @@ func (u *Updater) latest(ctx context.Context) (r Release, err error) {
 	if err := json.Unmarshal(raw, &r); err != nil {
 		return r, err
 	}
-	if !number.MatchString(r.Version) || r.File != filepath.Base(r.File) || !strings.HasSuffix(r.File, ".exe") || len(r.SHA256) != 64 ||
+	if !number.MatchString(r.Version) || r.File != filepath.Base(r.File) || !strings.HasSuffix(r.File, u.ext()) || len(r.SHA256) != 64 ||
 		r.Size <= 0 || r.Size > most {
 		return r, errors.New("latest.json is not readable")
 	}
@@ -291,7 +314,7 @@ func (u *Updater) fetch(ctx context.Context, r Release) (string, error) {
 	if err := os.MkdirAll(u.Dir, 0o700); err != nil {
 		return "", err
 	}
-	path := filepath.Join(u.Dir, "AIDevance-Recorder-"+r.Version+".exe")
+	path := filepath.Join(u.Dir, "AIDevance-Recorder-"+r.Version+u.ext())
 	b, err := u.open(ctx, u.URL+"/download/v"+r.Version+"/"+r.File)
 	if err != nil {
 		return "", lang.E("GitHub does not answer", "GitHub не отвечает")
@@ -335,11 +358,21 @@ type progress func(int64)
 
 func (p progress) Write(b []byte) (int, error) { p(int64(len(b))); return len(b), nil }
 
+// Held - the system did not install the version handed to it: the person said no, or was not there to be asked. It waits for the
+// button. why - for the window, "" - nothing to say.
+func (u *Updater) Held(why string) {
+	u.set(func(s *State) {
+		if s.Phase == Installing {
+			s.Phase, s.Asked, s.Err, u.held = Ready, false, why, true
+		}
+	})
+}
+
 // settle - a version that is here is installed when the moment has come.
 func (u *Updater) settle() {
 	u.mu.Lock()
 	s, path := u.s, u.path
-	ok := s.Phase == Ready && (u.auto || s.Asked)
+	ok := s.Phase == Ready && (u.auto && !u.held || s.Asked)
 	u.mu.Unlock()
 	if !ok || !u.Quiet(s.Asked) {
 		return

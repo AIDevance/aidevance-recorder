@@ -93,10 +93,8 @@ func (u *UI) mainMenu() []*choice {
 	if u.c.Updates != nil {
 		out = append(out, &choice{name: u.UpdateName(), do: u.toUpdate})
 	}
-	if !u.c.Phone {
-		out = append(out, &choice{name: T("Open the recordings folder", "Открыть папку с записями"), do: u.openFolder})
-	}
 	out = append(out, []*choice{
+		{name: T("Open the recordings folder", "Открыть папку с записями"), do: u.openFolder},
 		{name: tongue, do: func() { u.setLang(l) }},
 		{name: T("AIDevance website", "Сайт AIDevance"), do: func() {
 			if err := u.c.Open(Site()); err != nil {

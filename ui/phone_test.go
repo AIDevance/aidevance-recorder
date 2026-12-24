@@ -16,6 +16,7 @@ import (
 	"aidevance-recorder/engine"
 	"aidevance-recorder/lang"
 	"aidevance-recorder/speech"
+	"aidevance-recorder/update"
 )
 
 // phoneRig - the window as a phone has it: narrow, a finger, only the microphone.
@@ -242,5 +243,74 @@ func TestRecordWithoutWindow(t *testing.T) {
 		if r.u.c.Engine.Look(k).On {
 			t.Error("a source is still open: ", k)
 		}
+	}
+}
+
+// The update is there on a phone as on a computer (the owner 24.12): in «⋮», a line with a button, a card in the settings.
+func TestPhoneUpdate(t *testing.T) {
+	r := phoneRig(t, &store{here: map[speech.Lang]bool{}}, speech.Russian)
+	n := &news{auto: true}
+	r.u.c.Updates, r.u.c.SaveAuto, r.u.auto.Value = n, func(bool) {}, true
+	r.touch("Меню", 0)
+	r.touch("Проверить обновления", 0)
+	r.until("asked", func() bool { return n.asked == 1 })
+	r.see("Обновлять автоматически")
+	r.see("по мобильной сети — кнопкой")
+	if r.seen("←") {
+		t.Error("the phone's font has no arrow")
+	}
+	n.s = update.State{Phase: update.Ready, Release: update.Release{Version: "0.9.0", RU: "Стало лучше."}}
+	r.see("Поставить сейчас")
+	r.touch("Назад к списку", 0)
+	r.see("Версия 0.9.0 готова")
+	r.touch("Поставить", 0)
+	r.until("asked again", func() bool { return n.asked == 2 })
+}
+
+// A finger held on a paragraph copies it alone; a short touch does nothing. The folder is opened from «⋮» as on a computer.
+func TestPhoneParagraph(t *testing.T) {
+	r := phoneRig(t, &store{here: map[speech.Lang]bool{}}, speech.Russian)
+	opened := ""
+	r.u.c.Open = func(p string) error { opened = p; return nil }
+	dir := r.u.where()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for n, s := range map[string]string{".ogg": "", " — текст (русский).txt": "\ufeff[0:00:05] Микрофон: Первый абзац.\r\n\r\n[0:01:10] Телефон: Второй абзац.\r\n"} {
+		if err := os.WriteFile(filepath.Join(dir, "Встреча 2026-12-16 14-12-00"+n), []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.u.scan()
+	r.touch("16 декабря, 14:12", 0)
+	r.see("Второй абзац.")
+	r.touch("Второй абзац.", 0)
+	if r.seen("Скопировать этот абзац") {
+		t.Fatal("a short touch opened the menu")
+	}
+	r.touch("Второй абзац.", 700*time.Millisecond)
+	r.touch("Скопировать этот абзац", 0)
+	if r.copied != "Второй абзац." {
+		t.Errorf("copied %q", r.copied)
+	}
+	r.touch("Скопировать текст", 0)
+	r.see("Скопировано")
+	if r.seen("✓") {
+		t.Error("the phone's font has no tick")
+	}
+	r.tape.on = false // the short touch may have been on the time
+	r.touch("Слушать с 0:01:10", 700*time.Millisecond)
+	if !r.seen("Скопировать этот абзац") {
+		t.Error("a finger held on the time: no menu")
+	}
+	if r.tape.on {
+		t.Error("a finger held on the time played the sound")
+	}
+	r.goBack()
+	r.goBack()
+	r.touch("Меню", 0)
+	r.touch("Открыть папку с записями", 0)
+	if opened != dir {
+		t.Errorf("opened %q", opened)
 	}
 }

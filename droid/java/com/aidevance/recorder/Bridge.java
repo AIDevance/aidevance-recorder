@@ -239,6 +239,73 @@ public final class Bridge {
         return true;
     }
 
+    // ---------- a new version (as Pulsar Direct installs its own) ----------
+
+    // mobile - the network in use is the phone's own, paid by the megabyte; Wi-Fi is not, whatever Android marks it as.
+    public static boolean mobile(Context ctx, String unused) {
+        try {
+            android.net.ConnectivityManager cm = (android.net.ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
+            android.net.Network n = cm == null ? null : cm.getActiveNetwork();
+            android.net.NetworkCapabilities c = n == null ? null : cm.getNetworkCapabilities(n);
+            return c != null && c.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR)
+                    && !c.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)
+                    && !c.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    // install - "<1 - the window is in front, 0 - not>\n<version>\n<file>": the checked APK is handed to the system as an update of
+    // this program. Android 12 and newer asks nothing when the version there was installed by this program itself; else it asks
+    // the person (InstallReceiver). The answer comes to act: install-held, install-no.
+    public static boolean install(Context ctx, String what) {
+        try {
+            String[] p = what.split("\n", 3);
+            File f = new File(p[2]);
+            android.content.pm.PackageInstaller pi = ctx.getPackageManager().getPackageInstaller();
+            android.content.pm.PackageInstaller.SessionParams sp = new android.content.pm.PackageInstaller.SessionParams(
+                    android.content.pm.PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+            sp.setAppPackageName(ctx.getPackageName());
+            sp.setSize(f.length());
+            if (Build.VERSION.SDK_INT >= 31) {
+                sp.setRequireUserAction(android.content.pm.PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);
+            }
+            int id = pi.createSession(sp);
+            android.content.pm.PackageInstaller.Session s = pi.openSession(id);
+            try {
+                try (java.io.InputStream in = new java.io.FileInputStream(f);
+                     java.io.OutputStream o = s.openWrite("recorder.apk", 0, f.length())) {
+                    byte[] b = new byte[1 << 16];
+                    for (int n; (n = in.read(b)) > 0; ) {
+                        o.write(b, 0, n);
+                    }
+                    s.fsync(o);
+                }
+                Intent back = new Intent(ctx, InstallReceiver.class);
+                back.putExtra("front", p[0].equals("1"));
+                back.putExtra("version", p[1]);
+                int flags = android.app.PendingIntent.FLAG_UPDATE_CURRENT;
+                if (Build.VERSION.SDK_INT >= 31) {
+                    flags |= android.app.PendingIntent.FLAG_MUTABLE; // the system adds its answer to it
+                }
+                s.commit(android.app.PendingIntent.getBroadcast(ctx, id, back, flags).getIntentSender());
+            } catch (Throwable t) {
+                s.abandon();
+                throw t;
+            } finally {
+                s.close();
+            }
+            return true;
+        } catch (Throwable t) {
+            failed(t);
+            return false;
+        }
+    }
+
+    static boolean russian(Context ctx) {
+        return ctx.getSharedPreferences("recorder", Context.MODE_PRIVATE).getBoolean("ru", false);
+    }
+
     // ---------- other programs ----------
 
     public static boolean openUrl(Context ctx, String url) {
@@ -313,6 +380,32 @@ public final class Bridge {
             Intent i = new Intent(Intent.ACTION_VIEW);
             i.setDataAndType(uriOf(ctx, path), kind(path));
             i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(i);
+            return true;
+        } catch (Throwable t) {
+            failed(t);
+            return false;
+        }
+    }
+
+    // openFolder of the phone's memory in its file manager: Samsung's «My files», else the system's «Files».
+    public static boolean openFolder(Context ctx, String path) {
+        try {
+            Intent my = new Intent("samsung.myfiles.intent.action.LAUNCH_MY_FILES");
+            my.putExtra("samsung.myfiles.intent.extra.START_PATH", path);
+            my.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            try {
+                ctx.startActivity(my);
+                return true;
+            } catch (Exception e) {
+                failed(e); // not a Samsung
+            }
+            String root = Environment.getExternalStorageDirectory().getAbsolutePath() + "/";
+            Intent i = new Intent(Intent.ACTION_VIEW);
+            i.setDataAndType(android.provider.DocumentsContract.buildDocumentUri("com.android.externalstorage.documents",
+                    "primary:" + (path.startsWith(root) ? path.substring(root.length()) : path)),
+                    android.provider.DocumentsContract.Document.MIME_TYPE_DIR);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
             ctx.startActivity(i);
             return true;
         } catch (Throwable t) {

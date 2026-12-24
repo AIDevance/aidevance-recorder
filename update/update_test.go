@@ -147,3 +147,39 @@ func TestInstallFails(t *testing.T) {
 		t.Error(l)
 	}
 }
+
+// A phone: a list and a file of its own; by the megabyte only the button takes it; what the system did not install waits.
+func TestPhone(t *testing.T) {
+	r := Release{Version: "0.4.1", File: "a.apk", Size: 5, SHA256: sum("hello")}
+	u, in := rig(t, r, "hello")
+	u.List, u.Ext = "latest-android.json", ".apk"
+	u.SetAuto(true)
+	if err := u.Check(t.Context()); err != nil || u.State().Phase != Latest { // a release with no program for a phone
+		t.Fatalf("%v %+v", err, u.State())
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/latest/download/latest-android.json", func(w http.ResponseWriter, _ *http.Request) { _ = json.NewEncoder(w).Encode(r) })
+	mux.HandleFunc("/download/v0.4.1/a.apk", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("hello")) })
+	s := httptest.NewServer(mux)
+	t.Cleanup(s.Close)
+	paid := true
+	u.URL, u.Paid = s.URL, func() bool { return paid }
+	_ = u.Check(t.Context())
+	time.Sleep(50 * time.Millisecond)
+	if u.State().Phase != Available {
+		t.Fatalf("taken over the mobile network: %+v", u.State())
+	}
+	paid = false
+	_ = u.Check(t.Context())
+	until(t, u, Installing)
+	if len(*in) != 1 || filepath.Base((*in)[0]) != "AIDevance-Recorder-0.4.1.apk" {
+		t.Fatal(*in)
+	}
+	u.Held("")
+	if u.settle(); u.State().Phase != Ready || len(*in) != 1 {
+		t.Fatalf("handed over again unasked: %+v", u.State())
+	}
+	if u.Update(); u.State().Phase != Installing || len(*in) != 2 {
+		t.Fatalf("the button: %+v", u.State())
+	}
+}

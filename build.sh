@@ -4,11 +4,12 @@
 set -e
 cd "$(dirname "$0")"
 . ./goenv.sh
-# other work goes on at this computer: no more than two of its cores, and after the others
+# other work goes on at this computer: no more than two of its cores, and after the others; RECORDER_CORES=3 RECORDER_NICE=1 - in a hurry
 [ -n "${RECORDER_NICE:-}" ] || { export RECORDER_NICE=1; exec nice -n 10 sh build.sh; }
-export GOMAXPROCS=2 GOFLAGS="$GOFLAGS -p=1"
+C=${RECORDER_CORES:-2}; export GOMAXPROCS=$C GOFLAGS="$GOFLAGS -p=1"
 V=$(tr -d ' \r\n' < VERSION)
-go vet ./...
+go vet -p=$C ./...
+go test -p=$C -count=1 -run="^$" ./... >/dev/null # built several at a time, run one by one: some of the tests are about time
 go test -count=1 ./...
 mkdir -p dist
 N=$(echo "$V" | tr . ,),0

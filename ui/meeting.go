@@ -14,6 +14,8 @@ import (
 
 	"gioui.org/f32"
 	"gioui.org/font"
+	"gioui.org/io/event"
+	"gioui.org/io/pointer"
 	"gioui.org/io/semantic"
 	"gioui.org/layout"
 	"gioui.org/op"
@@ -35,11 +37,14 @@ type Player interface {
 
 // para - a paragraph of a text.
 type para struct {
-	at   time.Duration // -1 - not said
-	who  int           // mic, pc; 0 - not said
-	text string
-	here widget.Clickable // the sound from this place
-	sel  widget.Selectable
+	at    time.Duration // -1 - not said
+	who   int           // mic, pc; 0 - not said
+	text  string
+	here  widget.Clickable // the sound from this place
+	sel   widget.Selectable
+	hold  bool      // its address: a finger over the paragraph
+	since time.Time // it lies there since
+	menu  bool      // it opened the menu: its end is not a press on the time
 }
 
 const mic, pc = 1, 2
@@ -254,6 +259,9 @@ func (u *UI) updateSound(gtx layout.Context) {
 	if d != nil && d.recording == f.path {
 		for _, p := range d.paras {
 			for p.here.Clicked(gtx) {
+				if p.menu {
+					continue
+				}
 				u.playFrom(f, p.at)
 			}
 		}
@@ -327,7 +335,9 @@ func (u *UI) meetingHead(gtx layout.Context, f file, d *doc, work *job) layout.D
 	if ready {
 		copied := T("Copy text", "Скопировать текст")
 		if time.Since(u.text.copied) < 3*time.Second {
-			copied = T("Copied ✓", "Скопировано ✓")
+			if copied = T("Copied ✓", "Скопировано ✓"); u.c.Phone { // its font has no such sign
+				copied = T("Copied", "Скопировано")
+			}
 		}
 		add(&u.text.copy, copied, colWhite, true)
 	}
@@ -487,12 +497,46 @@ func (u *UI) bubble(gtx layout.Context, p *para) layout.Dimensions {
 				d := layout.Flex{Axis: layout.Vertical}.Layout(gtx, in...)
 				call := rec.Stop()
 				defer clip.Rect{Max: d.Size}.Push(gtx.Ops).Pop()
+				if u.c.Phone {
+					u.held(gtx, p)
+					event.Op(gtx.Ops, &p.hold)
+				}
 				semantic.DescriptionOp(p.text).Add(gtx.Ops) // its own, for those who hear the window
 				call.Add(gtx.Ops)
 				return d
 			})
 		})
 	}))
+}
+
+// held - a finger that lies on a paragraph for half a second opens a menu of this paragraph alone; one that moves scrolls.
+func (u *UI) held(gtx layout.Context, p *para) {
+	for {
+		e, ok := gtx.Event(pointer.Filter{Target: &p.hold, Kinds: pointer.Press | pointer.Release | pointer.Cancel})
+		if !ok {
+			break
+		}
+		p.since, p.menu = time.Time{}, false
+		if e, ok := e.(pointer.Event); ok && e.Kind == pointer.Press {
+			p.since = gtx.Now
+		}
+	}
+	const long = 500 * time.Millisecond
+	switch {
+	case p.since.IsZero():
+	case gtx.Now.Sub(p.since) < long:
+		gtx.Execute(op.InvalidateCmd{At: p.since.Add(long)})
+	default:
+		p.since, p.menu = time.Time{}, true
+		u.pop = &popup{at: u.pressed, items: []*choice{{name: T("Copy this paragraph", "Скопировать этот абзац"), do: func() {
+			if err := u.c.Copy(p.text); err != nil {
+				u.say(true, T("Not copied: ", "Не скопировалось: ")+err.Error())
+				return
+			}
+			u.say(false, T("The paragraph is copied", "Абзац скопирован"))
+		}}}}
+		gtx.Execute(op.InvalidateCmd{})
+	}
 }
 
 // mark over a paragraph: its time - a press plays from there - and who speaks.

@@ -246,9 +246,25 @@ func OpenURL(u string) error { return do("openUrl", u, false) }
 // View a file in what the phone opens it with.
 func View(path string) error { return do("view", path, false) }
 
+// OpenFolder in the phone's file manager.
+func OpenFolder(path string) error { return do("openFolder", path, false) }
+
 func Copy(words string) error { return do("copy", words, false) }
 
 // Share a file, or with none the words, through the system's window.
 func Share(title, words, path string) error {
 	return do("share", strings.ReplaceAll(title, "\n", " ")+"\n"+path+"\n"+words, false)
+}
+
+// Mobile - the network in use is paid by the megabyte.
+func Mobile() bool { ok, _, _ := call("mobile", "", false); return ok }
+
+// Install the checked file as the program's new version. front - the window is seen, the system may ask. What becomes of it comes
+// to Acts: install-held, install-no:<why>; a success ends this program.
+func Install(path, version string, front bool) error {
+	f := "0"
+	if front {
+		f = "1"
+	}
+	return do("install", f+"\n"+version+"\n"+path, false)
 }
