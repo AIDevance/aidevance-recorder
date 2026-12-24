@@ -12,4 +12,4 @@ N=$(echo "$V" | tr . ,),0
 sed "s/@V@/$V/g; s/@N@/$N/g" cmd/recorder/recorder.rc > dist/recorder.rc
 llvm-windres -c 65001 -O coff -I . -i dist/recorder.rc -o cmd/recorder/rsrc_windows_amd64.syso
 go build -trimpath -ldflags="-s -w -H=windowsgui -extldflags=-static -X main.version=$V" -o "dist/AIDevance-Recorder-$V.exe" ./cmd/recorder
-sha256sum "dist/AIDevance-Recorder-$V.exe"
+sh tools/release.sh "$V"

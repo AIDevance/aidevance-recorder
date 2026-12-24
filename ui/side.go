@@ -35,7 +35,7 @@ func (u *UI) side(gtx layout.Context, s engine.Status, note string, bad, busy bo
 	}
 	return layout.Inset{Top: 10, Bottom: 8}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-			pad(u.name), gap(8),
+			pad(u.name), pad(u.newVersion), gap(8),
 			pad(func(gtx layout.Context) layout.Dimensions { return u.source(gtx, engine.Mic, s) }), gap(4),
 			pad(func(gtx layout.Context) layout.Dimensions { return u.source(gtx, engine.Computer, s) }), gap(6),
 			pad(u.textRow), gap(8),
@@ -88,6 +88,12 @@ func (u *UI) newMenu() []*choice {
 		{name: "Сайт AIDevance", do: func() {
 			if err := u.c.Open(Site); err != nil {
 				u.say(true, "Сайт не открылся: "+err.Error())
+			}
+		}},
+		{name: "Проверить обновления", do: func() {
+			if u.c.Updates != nil {
+				u.text.page, u.toUpdates = "settings", true
+				go u.c.Updates.Update()
 			}
 		}},
 		{name: "Закрыть программу", do: u.Quit},
@@ -162,11 +168,21 @@ func (u *UI) textRow(gtx layout.Context) layout.Dimensions {
 	u.mu.Lock()
 	ls, lang := u.ready(), u.text.lang
 	u.mu.Unlock()
-	if len(ls) == 0 {
-		return layout.W.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-			gtx.Constraints.Min.X = 0
-			return u.flat(gtx, &u.text.setup, "Включить голос в текст…")
-		})
+	if len(ls) == 0 { // not set up yet: that is to be seen; afterwards the row is a quiet one
+		u.mu.Lock()
+		loading, done := false, 0.0
+		for _, l := range langs {
+			if m := u.text.models[l]; m.cancel != nil {
+				loading, done = true, m.done
+			}
+		}
+		u.mu.Unlock()
+		if loading {
+			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+				layout.Rigid(u.label("Скачивается модель речи: "+percent(done), 13, colAccent, font.Normal)), gap(4),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions { return meter(gtx, min(done, 0.98), colAccent) }))
+		}
+		return u.button(gtx, &u.text.setup, "Включить голос в текст", colAccent, true)
 	}
 	row := []layout.FlexChild{layout.Flexed(1, full(u.label("Текст", 14, colMuted, font.Normal)))}
 	for i, l := range append([]speech.Lang{none}, ls...) {

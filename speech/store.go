@@ -175,7 +175,8 @@ func (s Store) sweep(dir string) {
 // proxyFor a request - the system's way to the network; the tests have their own.
 var proxyFor = systemProxy
 
-var client = &http.Client{Transport: &http.Transport{
+// Client - to the network the way the system goes; for the programs' own needs too.
+var Client = &http.Client{Transport: &http.Transport{
 	Proxy: func(r *http.Request) (*url.URL, error) { return proxyFor(r) }, DisableKeepAlives: true, ResponseHeaderTimeout: 30 * time.Second,
 	TLSHandshakeTimeout: 20 * time.Second}} // it waits for an answer, not for the whole of a long download
 
@@ -259,7 +260,7 @@ func (s Store) download(ctx context.Context, p Package, to string, progress func
 	if err != nil {
 		return err
 	}
-	r, err := client.Do(req)
+	r, err := Client.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()

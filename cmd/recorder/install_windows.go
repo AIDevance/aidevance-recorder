@@ -25,13 +25,14 @@ type installer struct {
 	links               []string // the Desktop and Start menu shortcuts
 	real                bool     // false - a test folder: no shortcuts, no entry in «Apps»
 	yes                 bool
+	hidden              bool // the program is to start in the tray
 }
 
 func newInstaller(dir, self string, real, yes bool) *installer {
 	in := &installer{dir: dir, app: filepath.Join(dir, "app"), self: self, real: real, yes: yes}
 	in.exe = filepath.Join(in.app, ui.Title+".exe")
 	if real {
-		in.links = []string{filepath.Join(desktop(), ui.Title+".lnk"),
+		in.links = []string{filepath.Join(known(windows.FOLDERID_Desktop), ui.Title+".lnk"),
 			filepath.Join(os.Getenv("APPDATA"), `Microsoft\Windows\Start Menu\Programs`, ui.Title+".lnk")}
 	}
 	return in
@@ -85,19 +86,29 @@ func (in *installer) install() {
 		in.fail("Не установлено: " + err.Error() + ".")
 	}
 	if err := in.put(); err != nil {
+		if _, e := os.Stat(in.exe); e == nil && in.yes { // an update: the version that was goes on
+			_ = exec.Command(in.exe, in.args()...).Start()
+		}
 		in.fail("Не установлено: " + err.Error())
 	}
 	if err := in.entries(); err != nil {
 		in.box("Программа установлена, но ярлыки не созданы: "+err.Error()+"\n\nОна здесь: "+in.exe,
 			windows.MB_OK|windows.MB_ICONWARNING)
 	}
-	args := []string{}
-	if !in.real {
-		args = append(args, "-dir", in.dir)
-	}
-	if err := exec.Command(in.exe, args...).Start(); err != nil {
+	if err := exec.Command(in.exe, in.args()...).Start(); err != nil {
 		in.fail("Программа установлена, но не запустилась: " + err.Error())
 	}
+}
+
+// args of the program that is started after it.
+func (in *installer) args() (a []string) {
+	if !in.real {
+		a = append(a, "-dir", in.dir)
+	}
+	if in.hidden {
+		a = append(a, "-hidden")
+	}
+	return
 }
 
 // put this file into its place; the one there before stays until the new one is whole.
@@ -181,7 +192,10 @@ func (in *installer) uninstall() {
 		}
 		_ = registry.DeleteKey(registry.CURRENT_USER, appsKey)
 	}
-	_ = os.Remove(filepath.Join(in.dir, "settings.json"))
+	for _, f := range []string{"settings.json", "crash.txt", "crash-before.txt"} {
+		_ = os.Remove(filepath.Join(in.dir, f))
+	}
+	_ = os.RemoveAll(filepath.Join(in.dir, "update"))
 	// this file is running: its own folder goes a moment after it ends
 	c := hidden("cmd.exe")
 	c.SysProcAttr.CmdLine = `cmd.exe /d /c ping -n 3 127.0.0.1 >nul & del /q "` + in.exe + `" "` +

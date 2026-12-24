@@ -48,6 +48,7 @@ type Config struct {
 	Folder        string // where the recordings go
 	Usual         string // the folder of a new installation: it is made by the program itself
 	SaveFolder    func(string)
+	FolderName    func(string) string              // a folder as a person calls it
 	PickFolder    func(now string) (string, error) // the system's window for it; "" - given up
 	Player        Player                           // the sound of a recording; nil - not on this system
 	Tell          func(string)                     // words beside the tray's icon
@@ -64,6 +65,8 @@ type Config struct {
 	Langs         map[speech.Lang]bool     // the ticks of the languages; no entry - the person has not chosen
 	SaveText      func(lang speech.Lang, on map[speech.Lang]bool)
 	View          func(event.Event) // the window's handle came
+	Updates       Updates           // new versions; nil - not in this program
+	SaveAuto      func(bool)
 }
 
 var (
@@ -111,6 +114,9 @@ type UI struct {
 	choices    []*choice
 	menu       bool // «⋮» is open
 	sound      sound
+	upd        widget.Clickable // «update», in the panel and in the settings
+	auto       widget.Bool
+	toUpdates  bool             // the settings open at their card
 	pick, back widget.Clickable // the folder: another one, the usual one
 	list       widget.List
 	rows       map[string]*widget.Clickable
@@ -141,6 +147,9 @@ func New(c Config) *UI {
 	u.front.Store(true)
 	u.text = newTextState(c)
 	u.choices, u.dir = u.newMenu(), c.Folder
+	if c.Updates != nil {
+		u.auto.Value = c.Updates.Auto()
+	}
 	u.list.Axis = layout.Vertical
 	u.th.Shaper = shaper(c.Fonts)
 	u.th.Palette = material.Palette{Bg: colPage, Fg: colText, ContrastBg: colAccent, ContrastFg: colWhite}
@@ -160,6 +169,9 @@ func shaper(fonts [][]byte) *text.Shaper {
 	}
 	return text.NewShaper(text.NoSystemFonts(), text.WithCollection(faces))
 }
+
+// Redraw - something outside the window has changed.
+func (u *UI) Redraw() { u.redraw() }
 
 // Raise the window over the others.
 func (u *UI) Raise() { u.w.Perform(system.ActionRaise) }
@@ -238,7 +250,7 @@ func (u *UI) MayClose() bool {
 
 // Run the window until it is closed.
 func (u *UI) Run() {
-	u.w.Option(app.Title(Title), app.Size(unit.Dp(1060), unit.Dp(680)), app.MinSize(unit.Dp(760), unit.Dp(540)))
+	u.w.Option(app.Title(u.windowTitle(engine.Status{})), app.Size(unit.Dp(1060), unit.Dp(680)), app.MinSize(unit.Dp(760), unit.Dp(540)))
 	done := make(chan struct{})
 	defer close(done)
 	go func() {
@@ -275,7 +287,7 @@ func (u *UI) Run() {
 			u.update(gtx, s)
 			u.frame(gtx, u.c.Engine.Status())
 			e.Frame(gtx.Ops)
-			if t := windowTitle(s); t != title { // seen in the taskbar while the window is behind the webinar
+			if t := u.windowTitle(s); t != title { // seen in the taskbar while the window is behind the webinar
 				title = t
 				u.w.Option(app.Title(t))
 			}
@@ -292,16 +304,18 @@ func (u *UI) Run() {
 	}
 }
 
-func windowTitle(s engine.Status) string {
+// windowTitle - the program and its version; while recording, the clock first: it is what a taskbar has room for.
+func (u *UI) windowTitle(s engine.Status) string {
+	name := strings.TrimSpace(Title + " " + u.c.Version)
 	switch {
 	case s.Err != nil:
-		return "Ошибка записи — " + Title
+		return "Ошибка записи — " + name
 	case s.Paused:
-		return "Пауза " + Clock(s.Length) + " — " + Title
+		return "Пауза " + Clock(s.Length) + " — " + name
 	case s.On:
-		return "● " + Clock(s.Length) + " — " + Title
+		return "● " + Clock(s.Length) + " — " + name
 	}
-	return Title
+	return name
 }
 
 // Clock - «1:02:03».
@@ -425,6 +439,13 @@ func (u *UI) update(gtx layout.Context, s engine.Status) {
 	}
 	for u.back.Clicked(gtx) {
 		u.setFolder(u.c.Usual)
+	}
+	for u.upd.Clicked(gtx) {
+		go u.c.Updates.Update()
+	}
+	if u.auto.Update(gtx) {
+		u.c.Updates.SetAuto(u.auto.Value)
+		u.c.SaveAuto(u.auto.Value)
 	}
 	for u.dots.Clicked(gtx) {
 		u.menu = !u.menu

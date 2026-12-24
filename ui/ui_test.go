@@ -21,6 +21,7 @@ import (
 
 	"aidevance-recorder/engine"
 	"aidevance-recorder/speech"
+	"aidevance-recorder/update"
 )
 
 var t0 = time.Now()
@@ -304,7 +305,7 @@ func TestPicture(t *testing.T) {
 		}
 	}
 	r.u.th.Shaper = shaper(r.u.c.Fonts)
-	r.u.c.Version = "0.3.0"
+	r.u.c.Version = "0.3.1"
 	w, err := headless.NewWindow(rigW*2, rigH*2)
 	if err != nil {
 		t.Skip("no GPU here: ", err)
@@ -332,6 +333,12 @@ func TestPicture(t *testing.T) {
 	}
 	time.Sleep(300 * time.Millisecond)
 	shot("ready.png")
+	first := r.u.c
+	r.u.c.Speech = &store{here: map[speech.Lang]bool{}}
+	r.u.text = newTextState(r.u.c)
+	shot("new.png")
+	r.u.c = first
+	r.u.text = newTextState(r.u.c)
 	r.press("Записать")
 	r.until("recording", func() bool { return r.status().On && r.idle() })
 	time.Sleep(1200 * time.Millisecond)
@@ -349,11 +356,18 @@ func TestPicture(t *testing.T) {
 	r.u.text = newTextState(r.u.c)
 	r.press("Скрыть")
 	r.press("Русский")
+	n := &news{auto: true, s: update.State{Phase: update.Available, Release: update.Release{Version: "0.3.2", RU: "Стало лучше."}}}
+	r.u.c.Updates, r.u.c.SaveAuto, r.u.auto.Value = n, func(bool) {}, true
 	r.press("Меню")
 	shot("menu.png")
 	r.press("Настройки")
 	r.press("Английская расшифровка")
 	shot("settings.png")
+	r.press("Меню")
+	r.press("Проверить обновления")
+	n.s.Phase = update.Available
+	shot("updates.png")
+	r.u.c.Updates = nil
 	r.press("← Назад")
 	r.u.toText(r.u.files[0].path, speech.Russian, false)
 	r.see("в текст…")

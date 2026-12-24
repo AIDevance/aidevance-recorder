@@ -3,11 +3,13 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"syscall"
@@ -23,6 +25,7 @@ import (
 	"aidevance-recorder/speech"
 	"aidevance-recorder/tray"
 	"aidevance-recorder/ui"
+	"aidevance-recorder/update"
 	"aidevance-recorder/wasapi"
 )
 
@@ -31,10 +34,11 @@ var version = "dev" // the VERSION file, by build.sh
 type settings struct {
 	Mic      bool                 `json:"mic"`
 	Computer bool                 `json:"computer"`
-	Folder   string               `json:"folder,omitempty"` // "" - Desktop\Записи встреч
-	Text     speech.Lang          `json:"text"`             // the text wanted after a recording: "ru", "en", ""
-	Langs    map[speech.Lang]bool `json:"langs,omitempty"`  // the languages used here
-	Told     bool                 `json:"told,omitempty"`   // that a closed window is in the tray
+	Folder   string               `json:"folder,omitempty"`        // "" - Desktop\Записи встреч
+	Text     speech.Lang          `json:"text"`                    // the text wanted after a recording: "ru", "en", ""
+	Langs    map[speech.Lang]bool `json:"langs,omitempty"`         // the languages used here
+	Manual   bool                 `json:"manualUpdates,omitempty"` // new versions do not come by themselves
+	Told     bool                 `json:"told,omitempty"`          // that a closed window is in the tray
 }
 
 var (
@@ -50,6 +54,8 @@ func main() {
 	portable := flag.Bool("portable", false, "run from here, do not install")
 	uninstall := flag.Bool("uninstall", false, "remove the program")
 	yes := flag.Bool("yes", false, "install or uninstall without questions")
+	hidden := flag.Bool("hidden", false, "start in the tray")
+	releases := flag.String("releases", update.Releases, "where new versions are looked for (tests)")
 	flag.Parse()
 	dir := *data
 	if dir == "" {
@@ -57,6 +63,7 @@ func main() {
 	}
 	self, _ := os.Executable()
 	in := newInstaller(dir, self, *data == "", *yes)
+	in.hidden = *hidden
 	switch {
 	case *uninstall:
 		in.uninstall()
@@ -65,25 +72,28 @@ func main() {
 		in.install()
 		return
 	}
-	run(dir)
+	run(dir, *hidden, *releases, *data == "")
 }
 
-func run(dir string) {
+func run(dir string, hidden bool, releases string, real bool) {
 	one := newInstance(dir)
 	if !one.first {
 		allowForeground.Call(^uintptr(0)) // the running one may come to the front
 		one.signal("open")
 		return
 	}
+	crashFile(dir)
 	set := settings{Mic: true, Computer: true}
 	file := filepath.Join(dir, "settings.json")
 	if b, err := os.ReadFile(file); err == nil {
 		_ = json.Unmarshal(b, &set)
 	}
-	usual := filepath.Join(desktop(), "Записи встреч")
+	usual := usualFolder()
 	folder := set.Folder
 	if folder == "" {
-		folder = usual
+		if folder = usual; hasRecordings(oldFolder()) { // of a version before 0.3.1: the recordings stay in sight
+			folder = oldFolder()
+		}
 		_ = os.MkdirAll(folder, 0o755) // a failure is told of when a recording begins
 	}
 	var fonts [][]byte
@@ -105,21 +115,23 @@ func run(dir string) {
 	store := speech.Shared()
 	go store.Sweep()
 	var u *ui.UI
-	win := &window{}
+	win := &window{startHidden: hidden}
+	upd := &update.Updater{URL: releases, Version: version, Dir: filepath.Join(dir, "update"), Client: speech.Client,
+		Quiet:   func(asked bool) bool { return !u.Busy() && (asked || win.quiet()) },
+		Install: func(path string) error { return win.install(path, dir, real) }, Changed: func() { u.Redraw() }}
+	upd.SetAuto(!set.Manual)
 	u = ui.New(ui.Config{
 		Engine: engine.New(wasapi.Clock, wasapi.Microphone(), wasapi.Computer()), Version: version, Folder: folder,
 		Mic: set.Mic, Computer: set.Computer, Denied: wasapi.ErrDenied, Fonts: fonts,
 		Save: func(mic, computer bool) {
 			save(func() { set.Mic, set.Computer = mic, computer })
 		},
-		Usual: usual, SaveFolder: func(dir string) {
-			if strings.EqualFold(dir, usual) {
-				dir = ""
-			}
+		Usual: usual, FolderName: folderName, SaveFolder: func(dir string) {
 			save(func() { set.Folder = dir })
 		},
 		PickFolder: func(now string) (string, error) { return pickFolder(win.handle(), now) },
 		Player:     &play.Player{}, Show: win.show, Tell: func(s string) { win.say(s) },
+		Updates: upd, SaveAuto: func(on bool) { save(func() { set.Manual = !on }) },
 		Copy: copyText, Speech: models{store}, Lang: set.Text, Langs: set.Langs,
 		SaveText: func(l speech.Lang, on map[speech.Lang]bool) { save(func() { set.Text, set.Langs = l, on }) },
 		Open: func(path string) error {
@@ -152,8 +164,11 @@ func run(dir string) {
 			}
 		},
 	})
-	win.icon, _ = tray.New(1, ui.Title, win.show, func() []tray.Item { return trayMenu(u, win) })
+	win.icon, _ = tray.New(1, ui.Title+" "+version, win.show, func() []tray.Item { return trayMenu(u, win, upd) })
 	go win.follow(u)
+	if number := strings.Trim(version, "0123456789.") == ""; number { // a build without a version has nothing to compare
+		go upd.Run(context.Background())
+	}
 	go one.on("open", win.show)
 	go one.on("quit", u.Quit) // an installer of a new version
 	go func() {
@@ -166,11 +181,19 @@ func run(dir string) {
 	app.Main()
 }
 
-func desktop() string {
-	if d, err := windows.KnownFolderPath(windows.FOLDERID_Desktop, 0); err == nil {
-		return d
+// crashFile - a program with no console would fall silently: why it fell is written beside its settings.
+func crashFile(dir string) {
+	if os.MkdirAll(dir, 0o700) != nil {
+		return
 	}
-	return filepath.Join(os.Getenv("USERPROFILE"), "Desktop")
+	name := filepath.Join(dir, "crash.txt")
+	if st, err := os.Stat(name); err == nil && st.Size() > 0 { // the last one is kept
+		_ = os.Rename(name, filepath.Join(dir, "crash-before.txt"))
+	}
+	if f, err := os.Create(name); err == nil {
+		_ = debug.SetCrashOutput(f, debug.CrashOptions{})
+		f.Close()
+	}
 }
 
 // guardClose - WM_CLOSE is asked about first (Л11): Gio itself has no «may it close».

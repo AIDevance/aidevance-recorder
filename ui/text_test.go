@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"aidevance-recorder/speech"
+	"aidevance-recorder/update"
 )
 
 // store - models that are not there: installed at a word, every recording says the same.
@@ -107,7 +108,7 @@ func (r *rig) record(d time.Duration) string {
 func TestDownloadByTick(t *testing.T) {
 	s := &store{here: map[speech.Lang]bool{}, slow: make(chan struct{})}
 	r := textRig(t, s)
-	r.press("Включить голос в текст…")
+	r.press("Включить голос в текст")
 	r.see("Галочка скачает модель: 51 МБ")
 	r.press("Русская расшифровка")
 	r.see("Скачивается: 34 %")
@@ -125,7 +126,7 @@ func TestDownloadByTick(t *testing.T) {
 func TestDownloadStoppedOrFailed(t *testing.T) {
 	s := &store{here: map[speech.Lang]bool{}, slow: make(chan struct{})}
 	r := textRig(t, s)
-	r.press("Включить голос в текст…")
+	r.press("Включить голос в текст")
 	r.press("Английская расшифровка")
 	r.see("Скачивается")
 	r.press("Отменить")
@@ -335,4 +336,50 @@ func TestTitle(t *testing.T) {
 			t.Errorf("%s: %s", name, s)
 		}
 	}
+}
+
+// news - new versions as the window sees them.
+type news struct {
+	s     update.State
+	auto  bool
+	asked int
+}
+
+func (n *news) State() update.State { return n.s }
+func (n *news) Auto() bool          { return n.auto }
+func (n *news) SetAuto(on bool)     { n.auto = on }
+func (n *news) Update()             { n.asked++; n.s.Phase = update.Downloading }
+
+// A new version: a line with a button in the panel, the tick in the settings; nothing is installed over a work.
+func TestUpdates(t *testing.T) {
+	n := &news{auto: true}
+	r := textRig(t, &store{here: map[speech.Lang]bool{}, slow: make(chan struct{})}, speech.Russian)
+	kept := true
+	r.u.c.Updates, r.u.c.SaveAuto, r.u.auto.Value = n, func(on bool) { kept = on }, true
+	r.frame()
+	if r.seen("Обновить") {
+		t.Error("offered with nothing new")
+	}
+	n.s = update.State{Phase: update.Available, Release: update.Release{Version: "0.9.0", RU: "Стало лучше."}}
+	r.see("Есть версия 0.9.0")
+	r.press("Обновить")
+	r.until("asked", func() bool { return n.asked == 1 })
+	r.see("Скачивается версия 0.9.0")
+	r.press("Меню")
+	r.press("Проверить обновления")
+	r.until("asked again", func() bool { return n.asked == 2 })
+	n.s.Phase = update.Available
+	r.see("Обновить до 0.9.0")
+	r.press("Обновлять автоматически")
+	if n.auto || kept {
+		t.Error("the tick was not taken off")
+	}
+	if r.u.Busy() {
+		t.Error("busy with nothing")
+	}
+	r.press("Русский")
+	r.record(1200 * time.Millisecond)
+	r.until("a text is being made", func() bool { return r.u.Busy() })
+	close(r.u.c.Speech.(*store).slow)
+	r.until("done", func() bool { return !r.u.Busy() })
 }

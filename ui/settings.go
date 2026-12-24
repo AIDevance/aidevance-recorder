@@ -26,6 +26,13 @@ func (u *UI) openFolder() {
 	}
 }
 
+func (u *UI) called(dir string) string {
+	if u.c.FolderName == nil {
+		return dir
+	}
+	return u.c.FolderName(dir)
+}
+
 func (u *UI) pickFolder() {
 	go func() {
 		dir, err := u.c.PickFolder(u.where())
@@ -52,14 +59,14 @@ func (u *UI) setFolder(dir string) {
 		}
 	}
 	if err != nil {
-		u.say(true, "В эту папку нельзя записывать, осталась прежняя. "+dir)
+		u.say(true, "В эту папку нельзя записывать, осталась прежняя. "+u.called(dir))
 		return
 	}
 	u.mu.Lock()
 	u.dir = dir
 	u.mu.Unlock()
 	u.c.SaveFolder(dir)
-	u.say(false, "Новые записи пойдут сюда: "+dir+". Прежние остались в старой папке.")
+	u.say(false, "Новые записи пойдут сюда: "+u.called(dir)+". Прежние остались в старой папке.")
 	go func() { u.scan(); u.redraw() }()
 }
 
@@ -74,6 +81,13 @@ func (u *UI) settings(gtx layout.Context) layout.Dimensions {
 		}
 		in = append(in, u.label("Каждая модель знает только один язык. Язык записи вы выбираете сами: на чужом языке модель может написать слова, которых никто не говорил.", 13, colMuted, font.Normal),
 			u.label("Модели общие для программ AIDevance: что скачала одна, остальные находят сами. Если снять галочку, эта программа перестанет пользоваться моделью, но с диска она не сотрётся.", 13, colMuted, font.Normal))
+	}
+	if u.c.Updates != nil {
+		if u.toUpdates {
+			u.toUpdates = false
+			u.text.set.ScrollTo(len(in))
+		}
+		in = append(in, head("Обновления"), u.updateCard)
 	}
 	in = append(in, head("О программе"), func(gtx layout.Context) layout.Dimensions {
 		return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
@@ -118,7 +132,7 @@ func (u *UI) folderCard(gtx layout.Context) layout.Dimensions {
 			}))
 		}
 		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-			layout.Rigid(u.label(dir, 15, colText, font.Normal)), gap(10),
+			layout.Rigid(u.label(u.called(dir), 15, colText, font.Normal)), gap(10),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				return layout.Flex{Alignment: layout.Middle}.Layout(gtx, row...)
 			}))
