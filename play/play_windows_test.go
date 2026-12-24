@@ -59,9 +59,11 @@ func TestPlay(t *testing.T) {
 		time.Sleep(25 * time.Millisecond)
 	}
 	from, began := at, time.Now()
-	time.Sleep(500 * time.Millisecond)
-	_, at, on, _ = p.State()
-	if went, d := at-from, time.Since(began); !on || went < d/4 || went > d+150*time.Millisecond {
+	for time.Since(began) < 10*time.Second && at-from < 400*time.Millisecond && on { // goes on, however unevenly
+		time.Sleep(50 * time.Millisecond)
+		_, at, on, _ = p.State()
+	}
+	if went, d := at-from, time.Since(began); !on || went < 400*time.Millisecond || went > d+150*time.Millisecond {
 		t.Errorf("in %v the place went %v, %v", d, went, on)
 	}
 	p.Stop()

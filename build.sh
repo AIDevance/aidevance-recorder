@@ -4,6 +4,9 @@
 set -e
 cd "$(dirname "$0")"
 . ./goenv.sh
+# other work goes on at this computer: no more than two of its cores, and after the others
+[ -n "${RECORDER_NICE:-}" ] || { export RECORDER_NICE=1; exec nice -n 10 sh build.sh; }
+export GOMAXPROCS=2 GOFLAGS="$GOFLAGS -p=1"
 V=$(tr -d ' \r\n' < VERSION)
 go vet ./...
 go test -count=1 ./...

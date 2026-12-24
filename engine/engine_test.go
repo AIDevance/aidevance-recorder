@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,10 +18,10 @@ var t0 = time.Now()
 
 func clock() time.Duration { return time.Since(t0) }
 
-// tone - a source playing hz; it is silent (gives nothing at all, as loopback does) while quiet says so.
+// tone - a source playing hz; it is silent (gives nothing at all, as loopback does) before the moment from.
 type tone struct {
-	hz    float64
-	quiet func() bool
+	hz   float64
+	from *atomic.Int64
 }
 
 func (s tone) Run(stop <-chan struct{}, got func(Block), state func(State)) {
@@ -39,7 +40,7 @@ func (s tone) Run(stop <-chan struct{}, got func(Block), state func(State)) {
 				b[i] = float32(0.3 * math.Sin(2*math.Pi*s.hz*float64(n)/Rate))
 				n++
 			}
-			if s.quiet == nil || !s.quiet() {
+			if s.from == nil || int64(at) >= s.from.Load() {
 				got(Block{at, b})
 			}
 			at += 10 * time.Millisecond
@@ -138,23 +139,42 @@ func TestThreeChoices(t *testing.T) {
 	}
 }
 
-// Л8: the computer says nothing for the first second - its sound still stands where it was heard.
+// Л8: the computer says nothing for the first second - its sound still stands where it was heard. However slowly a loaded
+// computer begins the recording, the place is counted from its beginning: that is between «before» and «after».
 func TestSilentSourceKeepsPlace(t *testing.T) {
 	t.Parallel()
-	from := time.Duration(math.MaxInt64)
-	e := New(clock, tone{hz: 440}, tone{hz: 1500, quiet: func() bool { return clock() < from }})
+	var from atomic.Int64
+	from.Store(math.MaxInt64)
+	e := New(clock, tone{hz: 440}, tone{hz: 1500, from: &from})
 	e.Listen(Mic, true)
 	e.Listen(Computer, true)
 	time.Sleep(100 * time.Millisecond)
-	e.mu.Lock()
-	from = clock() + time.Second
-	e.mu.Unlock()
-	path, _ := record(t, e, 2*time.Second)
-	_, pcm := decode(t, path)
-	if p := power(pcm[1][:Rate*8/10], 1500); p > 0.01 {
-		t.Errorf("sound before its time: %.3f", p)
+	before := clock()
+	if err := e.Start(t.TempDir(), time.Now()); err != nil {
+		t.Fatal(err)
 	}
-	if p := power(pcm[1][Rate*12/10:Rate*18/10], 1500); p < 0.2 {
+	after := clock()
+	begins := after + time.Second
+	from.Store(int64(begins))
+	time.Sleep(2 * time.Second)
+	path, _, err := e.Stop()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, pcm := decode(t, path)
+	first := time.Duration(-1)
+	for i := 0; i+480 <= len(pcm[1]); i += 480 {
+		if power(pcm[1][i:i+480], 1500) > 0.1 {
+			first = time.Duration(i/480) * 10 * time.Millisecond
+			break
+		}
+	}
+	const slack = 60 * time.Millisecond // a seam's tolerance and a block
+	if first < begins-after-slack || first > begins-before+slack {
+		t.Fatalf("the sound stands at %v, its place is %v..%v", first, begins-after, begins-before)
+	}
+	at := int(first.Seconds()*Rate) + Rate/10
+	if p := power(pcm[1][at:at+Rate/2], 1500); p < 0.2 {
 		t.Errorf("no sound in its place: %.3f", p)
 	}
 }

@@ -20,16 +20,11 @@ type window struct {
 	hwnd atomic.Uintptr
 	icon *tray.Icon
 
-	startHidden bool
+	stays atomic.Bool // updated while it was in the tray: it is not shown until it is asked for
 }
 
-func (w *window) set(h uintptr) {
-	w.hwnd.Store(h)
-	if w.startHidden && w.inTray() { // updated while it was in the tray: it stays there
-		w.startHidden = false
-		w.hide()
-	}
-}
+func (w *window) set(h uintptr)   { w.hwnd.Store(h) }
+func (w *window) stay() bool      { return w.stays.Load() }
 func (w *window) handle() uintptr { return w.hwnd.Load() }
 func (w *window) inTray() bool    { return w.icon != nil && w.icon.Shown() }
 
@@ -47,6 +42,7 @@ func (w *window) show() {
 	if h == 0 {
 		return
 	}
+	w.stays.Store(false)
 	how := uintptr(5) // SW_SHOW
 	if r, _, _ := user32.NewProc("IsIconic").Call(h); r != 0 {
 		how = 9 // SW_RESTORE

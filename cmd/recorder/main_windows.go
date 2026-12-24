@@ -72,10 +72,10 @@ func main() {
 		in.install()
 		return
 	}
-	run(dir, *hidden, *releases, *data == "")
+	run(dir, *hidden, *releases, *data == "", in.installed())
 }
 
-func run(dir string, hidden bool, releases string, real bool) {
+func run(dir string, hidden bool, releases string, real, installed bool) {
 	one := newInstance(dir)
 	if !one.first {
 		allowForeground.Call(^uintptr(0)) // the running one may come to the front
@@ -115,7 +115,7 @@ func run(dir string, hidden bool, releases string, real bool) {
 	store := speech.Shared()
 	go store.Sweep()
 	var u *ui.UI
-	win := &window{startHidden: hidden}
+	win := &window{}
 	upd := &update.Updater{URL: releases, Version: version, Dir: filepath.Join(dir, "update"), Client: speech.Client,
 		Quiet:   func(asked bool) bool { return !u.Busy() && (asked || win.quiet()) },
 		Install: func(path string) error { return win.install(path, dir, real) }, Changed: func() { u.Redraw() }}
@@ -148,7 +148,7 @@ func run(dir string, hidden bool, releases string, real bool) {
 		View: func(e event.Event) {
 			if v, ok := e.(app.Win32ViewEvent); ok && v.HWND != 0 {
 				win.set(v.HWND)
-				guardClose(v.HWND, func() bool {
+				guard(v.HWND, win.stay, func() bool {
 					if u.Leaving() || !win.inTray() {
 						return u.MayClose()
 					}
@@ -165,8 +165,9 @@ func run(dir string, hidden bool, releases string, real bool) {
 		},
 	})
 	win.icon, _ = tray.New(1, ui.Title+" "+version, win.show, func() []tray.Item { return trayMenu(u, win, upd) })
+	win.stays.Store(hidden && win.inTray())
 	go win.follow(u)
-	if number := strings.Trim(version, "0123456789.") == ""; number { // a build without a version has nothing to compare
+	if number := strings.Trim(version, "0123456789.") == ""; number && installed { // a build without a version has nothing to compare, one run from anywhere is not replaced by itself
 		go upd.Run(context.Background())
 	}
 	go one.on("open", win.show)
@@ -196,15 +197,24 @@ func crashFile(dir string) {
 	}
 }
 
-// guardClose - WM_CLOSE is asked about first (Л11): Gio itself has no «may it close».
-func guardClose(hwnd uintptr, may func() bool) {
-	const wmClose, wndProc = 0x0010, ^uintptr(3) // GWLP_WNDPROC = -4
+// guard the window: WM_CLOSE is asked about first (Л11), and a window that is to stay in the tray is not shown - Gio itself
+// has neither.
+func guard(hwnd uintptr, stay, may func() bool) {
+	const wmClose, wmPosChanging, wndProc = 0x0010, 0x0046, ^uintptr(3) // GWLP_WNDPROC = -4
 	var old uintptr
 	ready := make(chan struct{})
 	cb := syscall.NewCallback(func(h, msg, w, l uintptr) uintptr {
 		<-ready
 		if msg == wmClose && !may() {
 			return 0
+		}
+		if msg == wmPosChanging && stay() {
+			p := (*struct {
+				wnd, after   uintptr
+				x, y, cx, cy int32
+				flags        uint32
+			})(*(*unsafe.Pointer)(unsafe.Pointer(&l))) // WINDOWPOS, the system's
+			p.flags = p.flags&^0x40 | 0x10 // no SWP_SHOWWINDOW, SWP_NOACTIVATE
 		}
 		r, _, _ := callWindowProc.Call(old, h, msg, w, l)
 		return r
