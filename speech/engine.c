@@ -1,9 +1,15 @@
-// sherpa-onnx and ONNX Runtime, loaded while the program runs from the folder the AIDevance programs share. Both by their
-// full path, so that the onnxruntime.dll of Windows itself is never taken instead.
-#include <windows.h>
+// sherpa-onnx and ONNX Runtime, loaded while the program runs: on Windows from the folder the AIDevance programs share, both by
+// their full path, so that the onnxruntime.dll of Windows itself is never taken instead; on Android from the APK.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#include <sys/resource.h>
+#define _strdup strdup
+#endif
 #include "../third_party/sherpa-onnx/c-api.h"
 #include "engine.h"
 
@@ -31,23 +37,55 @@ struct sp_dlls {
 };
 #undef F
 
-sp_dlls *sp_load(const wchar_t *dir, char *err, int n) {
-	wchar_t p[1024];
-	_snwprintf(p, 1023, L"%ls\\onnxruntime.dll", dir);
+#ifdef _WIN32
+typedef HMODULE lib;
+typedef wchar_t pathchar;
+#define SYM(h, name) ((void *)GetProcAddress(h, name))
+#define DROP(h) FreeLibrary(h)
+
+static void wide(const char *s, wchar_t *out, int n) {
+	if (!MultiByteToWideChar(CP_UTF8, 0, s, -1, out, n)) out[0] = 0;
+}
+
+static int libs(const char *dir, lib *ort, lib *h, char *err, int n) {
+	wchar_t w[900], p[1024];
+	wide(dir, w, 900);
+	_snwprintf(p, 1023, L"%ls\\onnxruntime.dll", w);
 	p[1023] = 0;
-	HMODULE ort = LoadLibraryExW(p, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
-	_snwprintf(p, 1023, L"%ls\\sherpa-onnx-c-api.dll", dir);
+	*ort = LoadLibraryExW(p, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+	_snwprintf(p, 1023, L"%ls\\sherpa-onnx-c-api.dll", w);
 	p[1023] = 0;
-	HMODULE h = ort ? LoadLibraryExW(p, NULL, LOAD_WITH_ALTERED_SEARCH_PATH) : NULL;
-	if (!h) {
-		snprintf(err, (size_t)n, "%s: Windows error %lu", ort ? "sherpa-onnx-c-api.dll" : "onnxruntime.dll", GetLastError());
-		if (ort) FreeLibrary(ort);
-		return NULL;
-	}
+	*h = *ort ? LoadLibraryExW(p, NULL, LOAD_WITH_ALTERED_SEARCH_PATH) : NULL;
+	if (*h) return 1;
+	snprintf(err, (size_t)n, "%s: Windows error %lu", *ort ? "sherpa-onnx-c-api.dll" : "onnxruntime.dll", GetLastError());
+	if (*ort) FreeLibrary(*ort);
+	return 0;
+}
+#else
+typedef void *lib;
+typedef char pathchar;
+#define SYM(h, name) dlsym(h, name)
+#define DROP(h) dlclose(h)
+
+static int libs(const char *dir, lib *ort, lib *h, char *err, int n) { // both lie in the APK: the system finds them by name
+	(void)dir;
+	*ort = dlopen("libonnxruntime.so", RTLD_NOW | RTLD_LOCAL);
+	*h = *ort ? dlopen("libsherpa-onnx-c-api.so", RTLD_NOW | RTLD_LOCAL) : NULL;
+	if (*h) return 1;
+	const char *why = dlerror();
+	snprintf(err, (size_t)n, "%s", why ? why : "dlopen");
+	if (*ort) dlclose(*ort);
+	return 0;
+}
+#endif
+
+sp_dlls *sp_load(const char *dir, char *err, int n) {
+	lib ort = NULL, h = NULL;
+	if (!libs(dir, &ort, &h, err, n)) return NULL;
 	sp_dlls *d = (sp_dlls *)calloc(1, sizeof *d);
 	const char *no = NULL;
 #define G(name)                                                                 \
-	d->name = (__typeof__(d->name))(void *)GetProcAddress(h, #name);              \
+	d->name = (__typeof__(d->name))SYM(h, #name);              \
 	if (!d->name) no = #name;
 	G(SherpaOnnxCreateOnlineRecognizer)
 	G(SherpaOnnxDestroyOnlineRecognizer)
@@ -72,14 +110,14 @@ sp_dlls *sp_load(const wchar_t *dir, char *err, int n) {
 		const void *(*api)(uint32_t);
 		const char *(*version)(void);
 	};
-	const struct base *(*get)(void) = (const struct base *(*)(void))(void *)GetProcAddress(ort, "OrtGetApiBase");
+	const struct base *(*get)(void) = (const struct base *(*)(void))SYM(ort, "OrtGetApiBase");
 	if (!get) no = "OrtGetApiBase";
 	else if (!(d->ort = (void **)get()->api(17))) no = "OrtApi 17";
 	if (no) {
 		snprintf(err, (size_t)n, "no %s in the engine", no);
 		free(d);
-		FreeLibrary(h);
-		FreeLibrary(ort);
+		DROP(h);
+		DROP(ort);
 		return NULL;
 	}
 	return d;
@@ -204,14 +242,20 @@ void sp_punct_close(sp_punct *p) {
 	free(p);
 }
 
-sp_punct *sp_punct_open(sp_dlls *d, const wchar_t *model, char *err, int n) {
+sp_punct *sp_punct_open(sp_dlls *d, const char *model, char *err, int n) {
+#ifdef _WIN32
+	wchar_t path[1024];
+	wide(model, path, 1024);
+#else
+	const char *path = model;
+#endif
 	void **o = d->ort;
 	sp_punct *p = (sp_punct *)calloc(1, sizeof *p);
 	p->ort = o;
 	if (bad(o, FN(CreateEnv, st, int, const char *, void **)(3, "aidevance", &p->env), err, n) ||
 		bad(o, FN(CreateSessionOptions, st, void **)(&p->opt), err, n) ||
 		bad(o, FN(SetIntraOpNumThreads, st, void *, int)(p->opt, 1), err, n) ||
-		bad(o, FN(CreateSession, st, void *, const wchar_t *, void *, void **)(p->env, model, p->opt, &p->ses), err, n) ||
+		bad(o, FN(CreateSession, st, void *, const pathchar *, void *, void **)(p->env, path, p->opt, &p->ses), err, n) ||
 		bad(o, FN(CreateCpuMemoryInfo, st, int, int, void **)(0, 0, &p->mem), err, n)) {
 		sp_punct_close(p);
 		return NULL;
@@ -259,5 +303,9 @@ int sp_punct_run(sp_punct *p, const int64_t *ids, int n, int classes, int32_t *o
 }
 
 void sp_background(int on) {
+#ifdef _WIN32
 	SetThreadPriority(GetCurrentThread(), on ? THREAD_PRIORITY_BELOW_NORMAL : THREAD_PRIORITY_NORMAL);
+#else
+	setpriority(PRIO_PROCESS, 0, on ? 10 : 0); // Linux: of the calling thread
+#endif
 }

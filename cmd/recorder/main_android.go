@@ -1,0 +1,155 @@
+// AIDevance Recorder on a phone (LOGIC §5): the same recording, texts and window as on a computer, over Android's microphone;
+// what goes on with the screen off is kept by the service of droid.
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"time"
+
+	"gioui.org/app"
+	"gioui.org/io/event"
+
+	"aidevance-recorder/droid"
+	"aidevance-recorder/engine"
+	"aidevance-recorder/lang"
+	"aidevance-recorder/mic"
+	"aidevance-recorder/play"
+	"aidevance-recorder/speech"
+	"aidevance-recorder/ui"
+)
+
+func main() {
+	dir, err := app.DataDir()
+	if err != nil {
+		panic(err)
+	}
+	time.Local = droid.Zone()
+	crashFile(dir)
+	set := readSettings(dir)
+	lang.Set(set.Window)
+	save := keeper(dir, &set)
+	folder := filepath.Join(droid.Documents(), ui.Title)
+	_ = os.MkdirAll(folder, 0o755) // a failure is told of when a recording begins
+	var fonts [][]byte
+	if b, err := os.ReadFile("/system/fonts/Roboto-Regular.ttf"); err == nil {
+		fonts = append(fonts, b)
+	}
+	store := speech.In(dir)
+	go store.Sweep()
+	var u *ui.UI
+	asked := false // the system's question about the microphone was shown since the start
+	allow := func() {
+		if asked && !droid.MicAllowed() { // refused: now only the system's page of the program gives it
+			_ = droid.OpenAppSettings()
+			return
+		}
+		asked = true
+		_ = droid.AskStart()
+	}
+	work := make(chan struct{}, 1)
+	u = ui.New(ui.Config{
+		Phone: true, Allow: allow,
+		Engine: engine.New(mic.Clock, mic.Microphone(droid.MicAllowed), mic.None{}), Version: version, Folder: folder,
+		Mic: true, Denied: mic.ErrDenied, Fonts: fonts, Save: func(bool, bool) {},
+		Usual: folder, SaveFolder: func(string) {},
+		FolderName: func(p string) string { return lang.T("Documents → ", "Документы → ") + filepath.Base(p) },
+		Player:     &play.Player{}, Tell: func(s string) { _ = droid.Tell(s) },
+		Copy: droid.Copy, Share: droid.Share, Recycle: erase,
+		SaveLang: func(l string) { save(func() { set.Window = l }) },
+		Speech:   models{store}, Lang: set.Text, Langs: set.Langs,
+		SaveText: func(l speech.Lang, on map[speech.Lang]bool) { save(func() { set.Text, set.Langs = l, on }) },
+		Open: func(what string) error {
+			if filepath.IsAbs(what) {
+				return droid.View(what)
+			}
+			return droid.OpenURL(what)
+		},
+		Recording: func(bool) { // the service is started while the window is in front: later Android gives it no microphone
+			select {
+			case work <- struct{}{}:
+			default:
+			}
+		},
+		View: func(e event.Event) {
+			if v, ok := e.(app.AndroidViewEvent); ok {
+				droid.SetView(v.View)
+				if v.View != 0 && !asked && !droid.MicAllowed() {
+					allow()
+				}
+			}
+		},
+	})
+	go follow(u, work)
+	go func() {
+		for a := range droid.Acts() {
+			switch a {
+			case "pause":
+				u.PressPause()
+			case "stop":
+				u.PressStop()
+			}
+		}
+	}()
+	go func() {
+		for { // the window goes and comes; the program lives as long as Android keeps it
+			u.Run()
+		}
+	}()
+	app.Main()
+}
+
+// erase - a phone has no Recycle Bin for a program's files.
+func erase(paths ...string) error {
+	for _, p := range paths {
+		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	return nil
+}
+
+// follow - the notification says what goes on with the screen off, and is there only while something does.
+func follow(u *ui.UI, now <-chan struct{}) {
+	said := "\n"       // nothing
+	var last time.Time // something was going on
+	t := time.NewTicker(500 * time.Millisecond)
+	for {
+		select {
+		case <-now:
+		case <-t.C:
+		}
+		on, paused, long := u.Recording()
+		l, done := u.Working()
+		stop := droid.Button{Name: lang.T("Stop", "Остановить"), Act: "stop"}
+		title, text, clock, buttons := "", "", time.Duration(-1), []droid.Button(nil)
+		switch {
+		case on && paused:
+			title, text = lang.T("Recording paused", "Запись на паузе"), ui.Clock(long)
+			buttons = []droid.Button{{Name: lang.T("Resume", "Продолжить"), Act: "pause"}, stop}
+		case on:
+			title, clock = lang.T("Recording", "Идёт запись"), long
+			buttons = []droid.Button{{Name: lang.T("Pause", "Пауза"), Act: "pause"}, stop}
+		case l != "":
+			title, text = lang.T("Writing the text ", "Пишу текст ")+ui.InLang(l), ui.Percent(done)
+		}
+		if title != "" {
+			last = time.Now()
+		} else if said != "\n" && time.Since(last) < 4*time.Second {
+			// after a stop the text begins a moment later, and with the screen off Android lets no new service start: the one
+			// there is waits for it
+			title = lang.T("The recording is saved", "Запись сохранена")
+		}
+		if is := title + "\n" + text; is != said {
+			var err error
+			if said = is; title == "" {
+				err = droid.Rest()
+			} else {
+				err = droid.Work(title, text, clock, buttons...)
+			}
+			if err != nil {
+				println("work: " + err.Error())
+			}
+		}
+	}
+}

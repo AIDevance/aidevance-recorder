@@ -1,3 +1,5 @@
+//go:build windows || android
+
 package speech
 
 /*
@@ -8,16 +10,12 @@ package speech
 import "C"
 
 import (
-	"errors"
-	"os"
+	"io"
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 	"unsafe"
-
-	"golang.org/x/sys/windows"
 
 	"aidevance-recorder/lang"
 )
@@ -36,12 +34,10 @@ func load(dir string) (*C.sp_dlls, error) {
 	if dlls != nil {
 		return dlls, nil
 	}
-	w, err := syscall.UTF16PtrFromString(dir)
-	if err != nil {
-		return nil, err
-	}
+	w := C.CString(dir)
+	defer C.free(unsafe.Pointer(w))
 	var e [300]C.char
-	d := C.sp_load((*C.wchar_t)(unsafe.Pointer(w)), &e[0], C.int(len(e)))
+	d := C.sp_load(w, &e[0], C.int(len(e)))
 	if d == nil {
 		return nil, lang.E("the transcription engine did not load: %s", "движок расшифровки не загрузился: %s", C.GoString(&e[0]))
 	}
@@ -54,17 +50,17 @@ func load(dir string) (*C.sp_dlls, error) {
 type Recognizer struct {
 	Lang  Lang
 	r     *C.sp_rec
-	punct *punctuator      // Russian: its model gives bare words
-	held  []windows.Handle // its files are in use: no program erases them meanwhile
+	punct *punctuator // Russian: its model gives bare words
+	held  []io.Closer // its files are in use: no program erases them meanwhile
 }
 
 // Open the model of a language from the store; both it and the engine must be there (Installed).
 func Open(s Store, l Lang) (*Recognizer, error) {
-	engine, ok := s.Ready(s.pack(Engine))
-	dir, ok2 := s.Ready(s.pack(string(l)))
-	if !ok || !ok2 {
+	if !s.Installed(l) {
 		return nil, lang.E("the model of this language is not downloaded", "расшифровка на этом языке не скачана")
 	}
+	engine := s.path(s.pack(Engine))
+	dir := s.path(s.pack(string(l)))
 	d, err := load(engine)
 	if err != nil {
 		return nil, err
@@ -76,8 +72,8 @@ func Open(s Store, l Lang) (*Recognizer, error) {
 		ru = 1
 	}
 	r := &Recognizer{Lang: l}
-	for _, f := range []string{engine, dir} {
-		h, err := hold(filepath.Join(f, "pack.json"))
+	for _, id := range needs(l) {
+		h, err := hold(filepath.Join(s.path(s.pack(id)), "pack.json"))
 		if err != nil {
 			r.Close()
 			return nil, err
@@ -95,24 +91,6 @@ func Open(s Store, l Lang) (*Recognizer, error) {
 		}
 	}
 	return r, nil
-}
-
-// narrow - a path the engine can open: it takes 8-bit names, so a folder with other letters goes by its short name.
-func narrow(dir string) string {
-	for _, c := range dir {
-		if c > 126 {
-			p, err := windows.UTF16PtrFromString(dir)
-			if err != nil {
-				return dir
-			}
-			b := make([]uint16, 1024)
-			if n, err := windows.GetShortPathName(p, &b[0], uint32(len(b))); err == nil && n > 0 && n < 1024 {
-				return windows.UTF16ToString(b[:n])
-			}
-			return dir
-		}
-	}
-	return dir
 }
 
 // Recognize the words of one piece of sound (SampleRate, mono, at most half a minute). missed - how much of it gave no words:
@@ -159,18 +137,9 @@ func (r *Recognizer) Close() {
 		r.r = nil
 	}
 	for _, h := range r.held {
-		windows.CloseHandle(h)
+		h.Close()
 	}
 	r.held = nil
-}
-
-// hold a file open so that neither it nor its folder can be erased or renamed; reading is for everybody.
-func hold(path string) (windows.Handle, error) {
-	p, err := windows.UTF16PtrFromString(path)
-	if err != nil {
-		return 0, err
-	}
-	return windows.CreateFile(p, windows.GENERIC_READ, windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING, 0, 0)
 }
 
 // Background - the calling OS thread gives way to everything else (a recording, a call), or not any more.
@@ -194,12 +163,10 @@ func openPunct(d *C.sp_dlls, dir string) (*punctuator, error) {
 	if err != nil {
 		return nil, err
 	}
-	m, err := syscall.UTF16PtrFromString(filepath.Join(dir, "punct.int8.onnx"))
-	if err != nil {
-		return nil, err
-	}
+	m := C.CString(filepath.Join(dir, "punct.int8.onnx"))
+	defer C.free(unsafe.Pointer(m))
 	var e [300]C.char
-	p := C.sp_punct_open(d, (*C.wchar_t)(unsafe.Pointer(m)), &e[0], C.int(len(e)))
+	p := C.sp_punct_open(d, m, &e[0], C.int(len(e)))
 	if p == nil {
 		return nil, lang.E("punctuation: %s", "знаки препинания: %s", C.GoString(&e[0]))
 	}
@@ -229,53 +196,3 @@ func (p *punctuator) run(text string) (string, error) {
 	}
 	return dress(words, labels), nil
 }
-
-// ---------- the store on Windows ----------
-
-// Shared - the store of this user, the same for every AIDevance program.
-func Shared() Store {
-	return Store{Dir: filepath.Join(os.Getenv("LOCALAPPDATA"), "AIDevance", "Speech"), URL: Release, Lock: lock, Alive: alive}
-}
-
-// lock - Local\AIDevance-Speech-<id>: one program changes a package, the others wait for it.
-func lock(id string) (func(), error) {
-	n, err := windows.UTF16PtrFromString(`Local\AIDevance-Speech-` + id)
-	if err != nil {
-		return nil, err
-	}
-	h, err := windows.CreateMutex(nil, false, n)
-	if h == 0 {
-		return nil, err
-	}
-	got, stop, done := make(chan error, 1), make(chan struct{}), make(chan struct{})
-	go func() { // a mutex belongs to its thread: one thread takes it, holds it and lets it go
-		lockThread()
-		defer unlockThread()
-		defer close(done)
-		r, err := windows.WaitForSingleObject(h, uint32((30 * time.Minute).Milliseconds()))
-		if err != nil || r != windows.WAIT_OBJECT_0 && r != windows.WAIT_ABANDONED {
-			got <- lang.E("another program has been busy with this model for too long", "другая программа слишком долго занята этой моделью")
-			return
-		}
-		got <- nil
-		<-stop
-		_ = windows.ReleaseMutex(h)
-	}()
-	if err := <-got; err != nil {
-		windows.CloseHandle(h)
-		return nil, err
-	}
-	return func() { close(stop); <-done; windows.CloseHandle(h) }, nil
-}
-
-func alive(pid int) bool {
-	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
-	if err != nil {
-		return errors.Is(err, windows.ERROR_ACCESS_DENIED)
-	}
-	defer windows.CloseHandle(h)
-	var code uint32
-	return windows.GetExitCodeProcess(h, &code) == nil && code == 259 // STILL_ACTIVE
-}
-
-var closeHandle = windows.CloseHandle

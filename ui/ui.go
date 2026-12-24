@@ -70,6 +70,8 @@ type Config struct {
 	View          func(event.Event) // the window's handle came
 	Updates       Updates           // new versions; nil - not in this program
 	SaveAuto      func(bool)
+	Phone         bool   // a phone: one page at a time, only the microphone, what is deleted is gone
+	Allow         func() // the system's question about the microphone
 }
 
 var (
@@ -104,7 +106,7 @@ type file struct {
 // UI - the one window.
 type UI struct {
 	c  Config
-	w  *app.Window
+	w  atomic.Pointer[app.Window] // on a phone a new one each time the program is opened
 	th *material.Theme
 
 	redraw, shut func()        // the window drawn anew, closed (tests have none)
@@ -146,15 +148,20 @@ type UI struct {
 	leave bool // it may close
 
 	text textState
+
+	inside bool // on a phone: a recording is open, not the list
+	allow  widget.Clickable
+	leaveB widget.Clickable // the arrow back
 }
 
 // New - Run shows it.
 func New(c Config) *UI {
-	u := &UI{c: c, w: new(app.Window), th: material.NewTheme(), rows: map[string]*row{}, shown: make(chan struct{}), gone: make(chan struct{}, 1)}
+	u := &UI{c: c, th: material.NewTheme(), rows: map[string]*row{}, shown: make(chan struct{}), gone: make(chan struct{}, 1)}
+	u.w.Store(new(app.Window))
 	if !c.Hidden {
 		u.Show()
 	}
-	u.redraw, u.shut = u.w.Invalidate, func() { u.w.Perform(system.ActionClose) }
+	u.redraw, u.shut = func() { u.w.Load().Invalidate() }, func() { u.w.Load().Perform(system.ActionClose) }
 	u.tick[0].Value, u.tick[1].Value = c.Mic, c.Computer
 	u.front.Store(!c.Hidden)
 	u.text = newTextState(c)
@@ -186,7 +193,7 @@ func shaper(fonts [][]byte) *text.Shaper {
 func (u *UI) Redraw() { u.redraw() }
 
 // OnWindow runs f on the window's own thread and waits for it; not to be called from there.
-func (u *UI) OnWindow(f func()) { u.w.Run(f) }
+func (u *UI) OnWindow(f func()) { u.w.Load().Run(f) }
 
 // Show the window for the first time.
 func (u *UI) Show() { u.once.Do(func() { close(u.shown) }) }
@@ -292,7 +299,12 @@ func (u *UI) Run() {
 	case <-u.gone:
 		return
 	}
-	u.w.Option(app.Title(u.windowTitle(engine.Status{})), app.Size(unit.Dp(1060), unit.Dp(680)), app.MinSize(unit.Dp(760), unit.Dp(540)))
+	w := u.w.Load()
+	if u.c.Phone {
+		w.Option(app.StatusColor(colSide), app.NavigationColor(colSide))
+	} else {
+		w.Option(app.Title(u.windowTitle(engine.Status{})), app.Size(unit.Dp(1060), unit.Dp(680)), app.MinSize(unit.Dp(760), unit.Dp(540)))
+	}
 	done := make(chan struct{})
 	defer close(done)
 	go func() {
@@ -316,8 +328,14 @@ func (u *UI) Run() {
 	var ops op.Ops
 	title := ""
 	for {
-		switch e := u.w.Event().(type) {
+		switch e := w.Event().(type) {
 		case app.DestroyEvent:
+			if u.c.Phone { // the window alone is gone: a recording and a text go on, the service of the system keeps them
+				u.w.Store(new(app.Window))
+				u.front.Store(false)
+				u.hush()
+				return
+			}
 			if u.c.Engine.Status().On { // closed past the question (the end of the Windows session)
 				u.c.Engine.Stop()
 				u.c.Recording(false)
@@ -331,18 +349,28 @@ func (u *UI) Run() {
 			e.Frame(gtx.Ops)
 			if t := u.windowTitle(s); t != title { // seen in the taskbar while the window is behind the webinar
 				title = t
-				u.w.Option(app.Title(t))
+				w.Option(app.Title(t))
 			}
 		case app.ConfigEvent:
 			if u.front.Load() && !e.Config.Focused {
 				u.left = time.Now()
 			}
 			u.front.Store(e.Config.Focused)
+			if u.c.Phone && !e.Config.Focused { // no more frames come to do it
+				u.hush()
+			}
 		default:
 			if e != nil {
 				u.c.View(e)
 			}
 		}
+	}
+}
+
+// hush the microphone that was open only to show its level.
+func (u *UI) hush() {
+	if !u.c.Engine.Status().On {
+		u.c.Engine.Listen(engine.Mic, false)
 	}
 }
 
@@ -396,6 +424,7 @@ func (u *UI) stop(text bool) (ok bool) {
 	path, d, err := u.c.Engine.Stop()
 	u.c.Recording(false)
 	if path != "" {
+		defer u.opened()
 		defer u.choose(path)
 	}
 	name := strings.TrimSuffix(filepath.Base(path), ".ogg")
@@ -422,7 +451,7 @@ func (u *UI) listen(s engine.Status) {
 		u.calm.Store(false)
 		return
 	}
-	on := u.front.Load() || time.Since(u.left) < 5*time.Second
+	on := u.front.Load() || !u.c.Phone && time.Since(u.left) < 5*time.Second
 	playing := false
 	if u.c.Player != nil {
 		_, _, playing, _ = u.c.Player.State()
@@ -454,6 +483,8 @@ func (u *UI) update(gtx layout.Context, s engine.Status) {
 	for u.rec.Clicked(gtx) {
 		if s.On {
 			u.do(func() { u.stop(true) })
+		} else if u.denied() { // nothing to record with yet
+			u.c.Allow()
 		} else if u.tick[0].Value || u.tick[1].Value {
 			for k := range u.tick { // whatever the window is now
 				u.c.Engine.Listen(engine.Kind(k), u.tick[k].Value)
@@ -490,6 +521,7 @@ func (u *UI) update(gtx layout.Context, s engine.Status) {
 		u.c.SaveAuto(u.auto.Value)
 	}
 	u.updateMenus(gtx)
+	u.updatePhone(gtx)
 	for i, l := range []string{"en", "ru"} {
 		for u.tongue[i].Clicked(gtx) {
 			u.setLang(l)
@@ -632,23 +664,27 @@ func (u *UI) frame(gtx layout.Context, s engine.Status) {
 	if dlg != nil {
 		page = page.Disabled()
 	}
-	layout.Flex{}.Layout(page,
-		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			gtx.Constraints = layout.Exact(image.Pt(min(gtx.Dp(sideWidth), gtx.Constraints.Max.X*45/100), gtx.Constraints.Max.Y))
-			return u.side(gtx, s, note, bad, busy, files)
-		}),
-		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			size := image.Pt(max(1, gtx.Dp(1)), gtx.Constraints.Max.Y)
-			paint.FillShape(gtx.Ops, colBorder, clip.Rect{Max: size}.Op())
-			return layout.Dimensions{Size: size}
-		}),
-		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-			gtx.Constraints.Min = gtx.Constraints.Max
-			if u.text.page == "settings" {
-				return u.settings(gtx)
-			}
-			return u.meeting(gtx)
-		}))
+	if u.c.Phone {
+		u.phone(page, s, note, bad, busy, files)
+	} else {
+		layout.Flex{}.Layout(page,
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				gtx.Constraints = layout.Exact(image.Pt(min(gtx.Dp(sideWidth), gtx.Constraints.Max.X*45/100), gtx.Constraints.Max.Y))
+				return u.side(gtx, s, note, bad, busy, files)
+			}),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				size := image.Pt(max(1, gtx.Dp(1)), gtx.Constraints.Max.Y)
+				paint.FillShape(gtx.Ops, colBorder, clip.Rect{Max: size}.Op())
+				return layout.Dimensions{Size: size}
+			}),
+			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+				gtx.Constraints.Min = gtx.Constraints.Max
+				if u.text.page == "settings" {
+					return u.settings(gtx)
+				}
+				return u.meeting(gtx)
+			}))
+	}
 	if u.pop != nil && dlg == nil {
 		u.menuOver(gtx, u.pop)
 	}
@@ -664,6 +700,10 @@ func (u *UI) words(k engine.Kind, i engine.Info) (string, color.NRGBA) {
 	switch {
 	case !i.On:
 		return T("Not recorded", "Не записывается"), colMuted
+	case u.c.Phone && mic && i.Err != nil && i.Err == u.c.Denied:
+		return T("The phone does not let the program hear", "Телефон не даёт программе микрофон"), colRed
+	case u.c.Phone && mic && i.Dead > 5*time.Second:
+		return T("Silence. During a call the phone gives the microphone to the call only", "Тишина. Во время звонка телефон отдаёт микрофон только звонку"), colWarn
 	case i.Err != nil && u.c.Denied != nil && i.Err == u.c.Denied && mic:
 		return T("No access. Turn it on: Windows Settings → Privacy → Microphone", "Нет доступа. Включите: Параметры Windows → Конфиденциальность → Микрофон"), colRed
 	case i.Err != nil && mic:

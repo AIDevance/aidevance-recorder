@@ -324,8 +324,12 @@ func (u *UI) meetingHead(gtx layout.Context, f file, d *doc, work *job) layout.D
 		add(&u.share, T("Share", "Поделиться"), colAccent, false)
 	}
 	if ready {
-		add(&u.text.open, T("Open file", "Открыть файл"), colAccent, false)
-		add(&u.text.again, T("Transcribe again", "Расшифровать заново"), colAccent, false)
+		if u.c.Phone { // two lines of buttons, not three
+			add(&u.text.again, T("Again", "Заново"), colAccent, false)
+		} else {
+			add(&u.text.open, T("Open file", "Открыть файл"), colAccent, false)
+			add(&u.text.again, T("Transcribe again", "Расшифровать заново"), colAccent, false)
+		}
 	}
 	if u.c.Recycle != nil {
 		add(&u.del, T("Delete", "Удалить"), colRed, false)
@@ -335,7 +339,10 @@ func (u *UI) meetingHead(gtx layout.Context, f file, d *doc, work *job) layout.D
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				l := material.Label(u.th, 20, titleOf(f.name, time.Now()))
 				l.MaxLines = 1
-				return l.Layout(gtx)
+				if !u.c.Phone {
+					return l.Layout(gtx)
+				}
+				return layout.Flex{Alignment: layout.Middle}.Layout(gtx, layout.Rigid(u.arrow), gap(8), layout.Rigid(l.Layout))
 			}),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				row := []layout.FlexChild{layout.Rigid(u.label(about(f), 13, colMuted, font.Normal))}
@@ -374,6 +381,9 @@ func (u *UI) soundCard(gtx layout.Context, f file) layout.Dimensions {
 					layout.Rigid(full(func(gtx layout.Context) layout.Dimensions {
 						return layout.Flex{Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx,
 							layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+								if u.c.Phone {
+									return layout.Dimensions{Size: gtx.Constraints.Min}
+								}
 								l := material.Label(u.th, 14, filepath.Base(f.path))
 								l.MaxLines = 1
 								return l.Layout(gtx)
@@ -390,6 +400,9 @@ func (u *UI) soundCard(gtx layout.Context, f file) layout.Dimensions {
 					}))
 			})), gap(8),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				if u.c.Phone { // no room, and no need
+					return layout.Dimensions{}
+				}
 				return u.flat(gtx, &u.sound.file, T("In a player", "В проигрывателе"))
 			}))
 	})
@@ -448,7 +461,9 @@ func (u *UI) paragraphs(gtx layout.Context, d *doc) layout.Dimensions {
 					}
 					in = append(in, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 						l := material.Label(u.th, 15, p.text)
-						l.State, l.LineHeightScale = &p.sel, 1.25
+						if l.LineHeightScale = 1.25; !u.c.Phone { // there a finger over the words scrolls them
+							l.State = &p.sel
+						}
 						l.SelectionColor = color.NRGBA{R: 0x00, G: 0x5f, B: 0xb8, A: 0x50}
 						return l.Layout(gtx)
 					}))

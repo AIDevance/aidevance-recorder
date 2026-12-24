@@ -88,7 +88,8 @@ type rig struct {
 	opened []string
 	on     bool
 	shut   bool
-	dp     int // pixels a dp
+	dp     int         // pixels a dp
+	size   image.Point // dp
 	lang   speech.Lang
 	langs  map[speech.Lang]bool
 	copied string
@@ -116,7 +117,7 @@ func tempDir(t *testing.T) string {
 }
 
 func newRig(t *testing.T, mic, pc fake, tm, tc bool) *rig {
-	r := &rig{t: t, dp: 1}
+	r := &rig{t: t, dp: 1, size: image.Pt(rigW, rigH)}
 	r.u = New(Config{Engine: engine.New(clock, mic, pc), Folder: filepath.Join(tempDir(t), "Записи"), Mic: tm, Computer: tc,
 		Save: func(a, b bool) { r.saved = [2]bool{a, b} }, Open: func(p string) error { r.opened = append(r.opened, p); return nil },
 		Recording: func(on bool) { r.on = on }, Player: &r.tape, Usual: filepath.Join(tempDir(t), "Обычная"),
@@ -145,7 +146,7 @@ func newRig(t *testing.T, mic, pc fake, tm, tc bool) *rig {
 func (r *rig) frame() {
 	r.ops.Reset()
 	gtx := layout.Context{Ops: &r.ops, Metric: unit.Metric{PxPerDp: float32(r.dp), PxPerSp: float32(r.dp)}, Now: time.Now(), Source: r.r.Source(),
-		Constraints: layout.Exact(image.Pt(rigW, rigH).Mul(r.dp))}
+		Constraints: layout.Exact(r.size.Mul(r.dp))}
 	r.u.update(gtx, r.u.c.Engine.Status())
 	r.u.frame(gtx, r.u.c.Engine.Status())
 	r.r.Frame(&r.ops)

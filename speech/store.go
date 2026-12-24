@@ -61,7 +61,7 @@ type Lang string
 const (
 	Russian Lang = "ru"
 	English Lang = "en"
-	// Engine - the package both languages need.
+	// Engine - the package both languages need on Windows; in the APK it is a part of the program.
 	Engine = "engine-windows-amd64"
 )
 
@@ -81,14 +81,17 @@ func (s Store) pack(id string) Package { return catalog[id] }
 
 // Installed - whether this language can be used now, whoever downloaded it.
 func (s Store) Installed(l Lang) bool {
-	_, a := s.Ready(catalog[Engine])
-	_, b := s.Ready(catalog[string(l)])
-	return a && b
+	for _, id := range needs(l) {
+		if _, ok := s.Ready(catalog[id]); !ok {
+			return false
+		}
+	}
+	return true
 }
 
 // Size of the download a language needs now, in bytes; 0 - it is here.
 func (s Store) Size(l Lang) (n int64) {
-	for _, id := range []string{Engine, string(l)} {
+	for _, id := range needs(l) {
 		if _, ok := s.Ready(catalog[id]); !ok {
 			n += catalog[id].Size
 		}
@@ -99,7 +102,7 @@ func (s Store) Size(l Lang) (n int64) {
 // Install a language, and the engine with the first one. What is here already is not downloaded.
 func (s Store) Install(ctx context.Context, l Lang, progress func(done, all int64)) error {
 	all, before := s.Size(l), int64(0)
-	for _, id := range []string{Engine, string(l)} {
+	for _, id := range needs(l) {
 		p := catalog[id]
 		if _, ok := s.Ready(p); ok {
 			continue
@@ -142,6 +145,9 @@ func (s Store) erase(id string) error {
 	dir := s.path(catalog[id])
 	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
 		return nil
+	}
+	if held(dir) {
+		return ErrBusy
 	}
 	gone := fmt.Sprintf("%s.part-%d", dir, os.Getpid())
 	if err := os.Rename(dir, gone); err != nil { // whole or not at all: a used file holds its folder

@@ -486,6 +486,10 @@ func (u *UI) updateText(gtx layout.Context) {
 		for m.erase.Clicked(gtx) {
 			d := &dialog{title: T("Erase the model from the disk?", "Стереть модель с диска?"),
 				text: T("It will be gone from all the programs of AIDevance on this computer. The recordings and the texts stay. The model can be downloaded again.", "Она пропадёт во всех программах AIDevance на этом компьютере. Записи и готовые тексты останутся. Модель можно будет скачать снова.")}
+			if u.c.Phone {
+				d.title = T("Erase the model from the phone?", "Стереть модель с телефона?")
+				d.text = T("The recordings and the texts stay. The model can be downloaded again.", "Записи и готовые тексты останутся. Модель можно будет скачать снова.")
+			}
 			d.add(T("Erase", "Стереть"), colRed, func() { u.erase(l) })
 			d.add(T("Cancel", "Отмена"), colMuted, nil)
 			u.ask(d)

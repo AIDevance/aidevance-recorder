@@ -74,14 +74,23 @@ func (u *UI) setFolder(dir string) {
 func (u *UI) settings(gtx layout.Context) layout.Dimensions {
 	head := func(s string) layout.Widget { return u.label(s, 16, colText, font.SemiBold) }
 	in := []layout.Widget{head("Language · Язык"), u.langCard, head(T("Recordings folder", "Папка для записей")), u.folderCard}
+	if u.c.Phone {
+		in[3] = u.label(u.called(u.where()), 14, colText, font.Normal)
+	}
 	if u.c.Speech != nil {
+		said := T("After a meeting or a dictation the program writes the text by itself. The sound is not sent anywhere: the text is made on this computer.", "После записи встречи или диктовки программа сама напишет текст. Звук никуда не отправляется: расшифровка идёт на этом компьютере.")
+		if u.c.Phone {
+			said = T("After a meeting or a dictation the program writes the text by itself. The sound is not sent anywhere: the text is made on the phone itself.", "После записи встречи или диктовки программа сама напишет текст. Звук никуда не отправляется: расшифровка идёт на самом телефоне.")
+		}
 		in = append(in, head(T("Speech to text", "Расшифровка в текст")),
-			u.label(T("After a meeting or a dictation the program writes the text by itself. The sound is not sent anywhere: the text is made on this computer.", "После записи встречи или диктовки программа сама напишет текст. Звук никуда не отправляется: расшифровка идёт на этом компьютере."), 14, colText, font.Normal))
+			u.label(said, 14, colText, font.Normal))
 		for _, l := range langs {
 			in = append(in, func(gtx layout.Context) layout.Dimensions { return u.modelCard(gtx, l) })
 		}
-		in = append(in, u.label(T("Each model knows one language. You choose the language of a recording yourself: in another language a model may write words nobody said.", "Каждая модель знает только один язык. Язык записи вы выбираете сами: на чужом языке модель может написать слова, которых никто не говорил."), 13, colMuted, font.Normal),
-			u.label(T("The models are shared by the programs of AIDevance: what one has downloaded, the others find. Without the tick this program stops using a model, but it stays on the disk.", "Модели общие для программ AIDevance: что скачала одна, остальные находят сами. Если снять галочку, эта программа перестанет пользоваться моделью, но с диска она не сотрётся."), 13, colMuted, font.Normal))
+		in = append(in, u.label(T("Each model knows one language. You choose the language of a recording yourself: in another language a model may write words nobody said.", "Каждая модель знает только один язык. Язык записи вы выбираете сами: на чужом языке модель может написать слова, которых никто не говорил."), 13, colMuted, font.Normal))
+		if !u.c.Phone {
+			in = append(in, u.label(T("The models are shared by the programs of AIDevance: what one has downloaded, the others find. Without the tick this program stops using a model, but it stays on the disk.", "Модели общие для программ AIDevance: что скачала одна, остальные находят сами. Если снять галочку, эта программа перестанет пользоваться моделью, но с диска она не сотрётся."), 13, colMuted, font.Normal))
+		}
 	}
 	if u.c.Updates != nil {
 		if u.toUpdates {

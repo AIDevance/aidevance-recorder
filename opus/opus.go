@@ -6,6 +6,7 @@ package opus
 /*
 #cgo CFLAGS: -I${SRCDIR}/../third_party/opus/include
 #cgo windows,amd64 LDFLAGS: ${SRCDIR}/../third_party/opus/lib/libopus_windows_amd64.a -lm
+#cgo android,arm64 LDFLAGS: ${SRCDIR}/../third_party/opus/lib/libopus_android_arm64.a -lm
 #include <opus.h>
 static int enc_set(OpusEncoder *e, int req, opus_int32 v) { return opus_encoder_ctl(e, req, v); }
 static int enc_get(OpusEncoder *e, int req, opus_int32 *v) { return opus_encoder_ctl(e, req, v); }

@@ -139,7 +139,7 @@ func TestErase(t *testing.T) {
 	if err := s.Erase(Russian); !errors.Is(err, ErrBusy) || !s.Installed(Russian) {
 		t.Fatalf("erased while used: %v", err)
 	}
-	closeHandle(h)
+	h.Close()
 	if err := s.Erase(Russian); err != nil || s.Installed(Russian) || !s.Installed(English) {
 		t.Fatal(err)
 	}

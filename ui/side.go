@@ -33,13 +33,16 @@ func (u *UI) side(gtx layout.Context, s engine.Status, note string, bad, busy bo
 			return layout.Inset{Left: 14, Right: 14}.Layout(gtx, full(w))
 		})
 	}
+	sources := []layout.Widget{func(gtx layout.Context) layout.Dimensions { return u.source(gtx, engine.Mic, s) }}
+	if !u.c.Phone {
+		sources = append(sources, func(gtx layout.Context) layout.Dimensions { return u.source(gtx, engine.Computer, s) })
+	}
 	return layout.Inset{Top: 10, Bottom: 8}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 			pad(u.name), pad(u.newVersion), gap(8),
 			pad(func(gtx layout.Context) layout.Dimensions {
 				return u.block(gtx, T("What to record", "Что записывать"),
-					func(gtx layout.Context) layout.Dimensions { return u.source(gtx, engine.Mic, s) },
-					func(gtx layout.Context) layout.Dimensions { return u.source(gtx, engine.Computer, s) })
+					sources...)
 			}), gap(8),
 			pad(u.textBlock), gap(10),
 			pad(func(gtx layout.Context) layout.Dimensions { return u.buttons(gtx, s, busy) }),
@@ -88,16 +91,21 @@ func (u *UI) mainMenu() []*choice {
 	if u.c.Updates != nil {
 		out = append(out, &choice{name: u.UpdateName(), do: u.toUpdate})
 	}
-	return append(out, []*choice{
-		{name: T("Open the recordings folder", "Открыть папку с записями"), do: u.openFolder},
+	if !u.c.Phone {
+		out = append(out, &choice{name: T("Open the recordings folder", "Открыть папку с записями"), do: u.openFolder})
+	}
+	out = append(out, []*choice{
 		{name: tongue, do: func() { u.setLang(l) }},
 		{name: T("AIDevance website", "Сайт AIDevance"), do: func() {
 			if err := u.c.Open(Site()); err != nil {
 				u.say(true, T("The website did not open: ", "Сайт не открылся: ")+err.Error())
 			}
 		}},
-		{name: T("Close the program", "Закрыть программу"), do: u.Quit},
 	}...)
+	if !u.c.Phone { // a phone closes its programs itself
+		out = append(out, &choice{name: T("Close the program", "Закрыть программу"), do: u.Quit})
+	}
+	return out
 }
 
 // ---------- what is recorded ----------
@@ -124,7 +132,7 @@ func (u *UI) ticked(gtx layout.Context, cb material.CheckBoxStyle, off bool, sta
 	cb.TextSize, cb.Size = 15, 22
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(full(func(gtx layout.Context) layout.Dimensions {
-			gtx.Constraints.Min.Y = gtx.Dp(34)
+			gtx.Constraints.Min.Y = gtx.Dp(u.thumb(34, 44))
 			return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 				layout.Flexed(1, full(func(gtx layout.Context) layout.Dimensions {
 					gtx.Constraints.Min.Y = 0 // the tick and its name in one line
@@ -166,6 +174,11 @@ func (u *UI) source(gtx layout.Context, k engine.Kind, s engine.Status) layout.D
 	}
 	cb := material.CheckBox(u.th, &u.tick[k], name)
 	cb.IconColor = colAccent
+	if u.denied() {
+		return u.ticked(gtx, cb, s.On, func(gtx layout.Context) layout.Dimensions {
+			return u.plate(gtx, &u.allow, T("Allow", "Разрешить"), colWhite, true)
+		}, said, c)
+	}
 	return u.ticked(gtx, cb, s.On, func(gtx layout.Context) layout.Dimensions { return meter(gtx, u.level[k], colOK) }, said, c)
 }
 
@@ -208,7 +221,7 @@ func (u *UI) langRow(gtx layout.Context, l speech.Lang) layout.Dimensions {
 
 // plate - a button of the panel that says a state: solid - it is to be pressed, else white with a line around it.
 func (u *UI) plate(gtx layout.Context, b *widget.Clickable, s string, ink color.NRGBA, solid bool) layout.Dimensions {
-	return u.plain(gtx, b, s, 13, image.Pt(gtx.Constraints.Max.X, gtx.Dp(26)), ink, solid)
+	return u.plain(gtx, b, s, 13, image.Pt(gtx.Constraints.Max.X, gtx.Dp(u.thumb(26, 32))), ink, solid)
 }
 
 // act - a button as wide as its words: solid - the main one, else white with a line around it. All the buttons of the window
@@ -219,7 +232,7 @@ func (u *UI) act(gtx layout.Context, b *widget.Clickable, s string, ink color.NR
 	wide.Constraints.Min = image.Point{}
 	d := u.label(s, 14, ink, font.Normal)(wide)
 	m.Stop()
-	return u.plain(gtx, b, s, 14, image.Pt(d.Size.X+2*gtx.Dp(12), gtx.Dp(32)), ink, solid)
+	return u.plain(gtx, b, s, 14, image.Pt(d.Size.X+2*gtx.Dp(12), gtx.Dp(u.thumb(32, 38))), ink, solid)
 }
 
 func (u *UI) plain(gtx layout.Context, b *widget.Clickable, s string, sp float32, size image.Point, ink color.NRGBA, solid bool) layout.Dimensions {
@@ -341,7 +354,7 @@ func (u *UI) recordings(gtx layout.Context, files []file) layout.Dimensions {
 					}))
 			}))
 			call := rec.Stop()
-			if f.path == u.sel && u.text.page == "" || u.pop != nil && u.pop.path == f.path {
+			if f.path == u.sel && u.text.page == "" && !u.c.Phone || u.pop != nil && u.pop.path == f.path {
 				shade(gtx, d.Size)
 			}
 			call.Add(gtx.Ops)

@@ -1,80 +1,13 @@
+//go:build windows || android
+
 // Package play - a recording heard in the program: from any place of it, both sources in both ears.
 package play
 
 /*
-#cgo LDFLAGS: -lwinmm
-#include <windows.h>
-#include <mmsystem.h>
-#include <stdlib.h>
-#include <string.h>
-
-// Mono, 16 bit, 48 kHz; a ring of buffers of 60 ms.
-enum { bufs = 5, samples = 2880 };
-typedef struct {
-	HWAVEOUT h;
-	HANDLE ev;
-	WAVEHDR hdr[bufs];
-	short data[bufs][samples];
-	int next;
-} out;
-
-static out *out_open(int *code) {
-	out *o = (out *)calloc(1, sizeof *o);
-	o->ev = CreateEventW(NULL, FALSE, FALSE, NULL);
-	WAVEFORMATEX f = {WAVE_FORMAT_PCM, 1, 48000, 96000, 2, 16, 0};
-	*code = (int)waveOutOpen(&o->h, WAVE_MAPPER, &f, (DWORD_PTR)o->ev, 0, CALLBACK_EVENT);
-	if (*code) {
-		CloseHandle(o->ev);
-		free(o);
-		return NULL;
-	}
-	for (int i = 0; i < bufs; i++) {
-		o->hdr[i].lpData = (LPSTR)o->data[i];
-		o->hdr[i].dwBufferLength = samples * 2;
-		waveOutPrepareHeader(o->h, &o->hdr[i], sizeof(WAVEHDR));
-		o->hdr[i].dwFlags |= WHDR_DONE;
-	}
-	return o;
-}
-
-// out_write: 1 - taken; 0 - no room within a moment; -1 - the device is gone.
-static int out_write(out *o, const short *pcm, int n) {
-	WAVEHDR *w = &o->hdr[o->next];
-	if (!(w->dwFlags & WHDR_DONE)) {
-		WaitForSingleObject(o->ev, 50);
-		if (!(w->dwFlags & WHDR_DONE)) return 0;
-	}
-	memcpy(o->data[o->next], pcm, (size_t)n * 2);
-	w->dwBufferLength = (DWORD)n * 2;
-	w->dwFlags &= ~WHDR_DONE;
-	if (waveOutWrite(o->h, w, sizeof *w)) {
-		w->dwFlags |= WHDR_DONE;
-		return -1;
-	}
-	o->next = (o->next + 1) % bufs;
-	return 1;
-}
-
-static int out_busy(out *o) {
-	for (int i = 0; i < bufs; i++)
-		if (!(o->hdr[i].dwFlags & WHDR_DONE)) return 1;
-	return 0;
-}
-
-static unsigned out_heard(out *o) {
-	MMTIME t;
-	t.wType = TIME_SAMPLES;
-	if (waveOutGetPosition(o->h, &t, sizeof t)) return 0;
-	return t.wType == TIME_SAMPLES ? t.u.sample : t.wType == TIME_BYTES ? t.u.cb / 2 : t.u.ms * 48;
-}
-
-static void out_close(out *o) {
-	waveOutReset(o->h);
-	for (int i = 0; i < bufs; i++) waveOutUnprepareHeader(o->h, &o->hdr[i], sizeof(WAVEHDR));
-	waveOutClose(o->h);
-	CloseHandle(o->ev);
-	free(o);
-}
+#cgo windows LDFLAGS: -lwinmm
+#cgo android CFLAGS: -D__ANDROID_UNAVAILABLE_SYMBOLS_ARE_WEAK__
+#cgo android LDFLAGS: -laaudio
+#include "out.h"
 */
 import "C"
 
@@ -186,7 +119,7 @@ func (p *Player) run(path string, from time.Duration, stop <-chan struct{}) erro
 	var code C.int
 	o := C.out_open(&code)
 	if o == nil {
-		return lang.E("the sound does not start (Windows error %d)", "звук не включается (ошибка Windows %d)", int(code))
+		return lang.E("the sound does not start (error %d)", "звук не включается (ошибка %d)", int(code))
 	}
 	defer C.out_close(o)
 	place := func() {
@@ -195,7 +128,7 @@ func (p *Player) run(path string, from time.Duration, stop <-chan struct{}) erro
 		p.mu.Unlock()
 	}
 	for more := true; more || len(pcm) > 0; {
-		for more && len(pcm) < C.samples {
+		for more && len(pcm) < C.out_samples {
 			select {
 			case <-stop:
 				return nil
@@ -205,7 +138,7 @@ func (p *Player) run(path string, from time.Duration, stop <-chan struct{}) erro
 				return err
 			}
 		}
-		n := min(len(pcm), C.samples)
+		n := min(len(pcm), C.out_samples)
 		if n == 0 {
 			break
 		}

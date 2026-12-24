@@ -21,3 +21,5 @@ dist/
 # transcripts
 *.txt
 !THIRD-PARTY.txt
+!droid/manifest-extra.txt
+!droid/giopatch/*.txt

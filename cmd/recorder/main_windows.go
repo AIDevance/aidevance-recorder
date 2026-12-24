@@ -4,14 +4,11 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"flag"
 	"os"
 	"path/filepath"
 	"runtime"
-	"runtime/debug"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -29,19 +26,6 @@ import (
 	"aidevance-recorder/update"
 	"aidevance-recorder/wasapi"
 )
-
-var version = "dev" // the VERSION file, by build.sh
-
-type settings struct {
-	Mic      bool                 `json:"mic"`
-	Computer bool                 `json:"computer"`
-	Folder   string               `json:"folder,omitempty"`        // "" - the usual one
-	Window   string               `json:"window,omitempty"`        // the language of the window: "en", "ru"
-	Text     speech.Lang          `json:"text"`                    // the text wanted after a recording: "ru", "en", ""
-	Langs    map[speech.Lang]bool `json:"langs,omitempty"`         // the languages used here
-	Manual   bool                 `json:"manualUpdates,omitempty"` // new versions do not come by themselves
-	Told     bool                 `json:"told,omitempty"`          // that a closed window is in the tray
-}
 
 var (
 	user32          = windows.NewLazySystemDLL("user32.dll")
@@ -79,24 +63,6 @@ func main() {
 	run(dir, set, *hidden, *releases, *data == "", in.installed())
 }
 
-func settingsFile(dir string) string { return filepath.Join(dir, "settings.json") }
-
-// readSettings of the data folder. The window is in English until the person says otherwise; one that was used before 0.3.2,
-// when there was only Russian, stays Russian.
-func readSettings(dir string) settings {
-	set := settings{Mic: true, Computer: true}
-	b, err := os.ReadFile(settingsFile(dir))
-	if err == nil {
-		_ = json.Unmarshal(b, &set)
-	}
-	if set.Window == "" {
-		if set.Window = "en"; err == nil {
-			set.Window = "ru"
-		}
-	}
-	return set
-}
-
 func run(dir string, set settings, hidden bool, releases string, real, installed bool) {
 	one := newInstance(dir)
 	if !one.first {
@@ -105,7 +71,6 @@ func run(dir string, set settings, hidden bool, releases string, real, installed
 		return
 	}
 	crashFile(dir)
-	file := settingsFile(dir)
 	usual := usualFolder()
 	folder := set.Folder
 	if folder == "" {
@@ -121,15 +86,7 @@ func run(dir string, set settings, hidden bool, releases string, real, installed
 		}
 	}
 	awake := keepAwake()
-	var mu sync.Mutex
-	save := func(change func()) {
-		mu.Lock()
-		defer mu.Unlock()
-		change()
-		if b, err := json.MarshalIndent(set, "", "  "); err == nil && os.MkdirAll(dir, 0o700) == nil {
-			_ = os.WriteFile(file, b, 0o600)
-		}
-	}
+	save := keeper(dir, &set)
 	store := speech.Shared()
 	go store.Sweep()
 	var u *ui.UI
@@ -211,21 +168,6 @@ func run(dir string, set settings, hidden bool, releases string, real, installed
 		os.Exit(0)
 	}()
 	app.Main()
-}
-
-// crashFile - a program with no console would fall silently: why it fell is written beside its settings.
-func crashFile(dir string) {
-	if os.MkdirAll(dir, 0o700) != nil {
-		return
-	}
-	name := filepath.Join(dir, "crash.txt")
-	if st, err := os.Stat(name); err == nil && st.Size() > 0 { // the last one is kept
-		_ = os.Rename(name, filepath.Join(dir, "crash-before.txt"))
-	}
-	if f, err := os.Create(name); err == nil {
-		_ = debug.SetCrashOutput(f, debug.CrashOptions{})
-		f.Close()
-	}
 }
 
 // guard the window: WM_CLOSE is asked about first (Л11) - Gio itself does not.
@@ -327,11 +269,6 @@ func (i *instance) on(what string, do func()) {
 		do()
 	}
 }
-
-// models - the store as the window sees it.
-type models struct{ speech.Store }
-
-func (m models) Open(l speech.Lang) (ui.Voice, error) { return speech.Open(m.Store, l) }
 
 // copyText to the clipboard.
 func copyText(owner uintptr, s string) error {

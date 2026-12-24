@@ -25,7 +25,9 @@ import (
 // row of the list.
 type row struct {
 	b     widget.Clickable
-	right bool // its address is the tag of the right button
+	right bool      // its address is the tag of the right button
+	since time.Time // a finger lies on it: held, it opens the menu of the right button
+	held  bool
 }
 
 // ---------- a menu over the window ----------
@@ -82,23 +84,41 @@ func (u *UI) updateMenus(gtx layout.Context) {
 		if u.pop != nil {
 			u.pop = nil
 		} else {
-			u.pop = &popup{at: image.Pt(gtx.Dp(sideWidth-14), gtx.Dp(48)), left: true, main: true, items: u.mainMenu()}
+			at := gtx.Dp(sideWidth - 14)
+			if u.c.Phone {
+				at = gtx.Constraints.Max.X - gtx.Dp(14)
+			}
+			u.pop = &popup{at: image.Pt(at, gtx.Dp(48)), left: true, main: true, items: u.mainMenu()}
 		}
 	}
 	for path, r := range u.rows {
 		for r.b.Clicked(gtx) {
+			if r.held {
+				r.held = false
+				continue
+			}
 			u.choose(path)
+			u.inside = true
 		}
 		for {
-			e, ok := gtx.Event(pointer.Filter{Target: &r.right, Kinds: pointer.Press})
+			e, ok := gtx.Event(pointer.Filter{Target: &r.right, Kinds: pointer.Press | pointer.Release | pointer.Cancel})
 			if !ok {
 				break
 			}
-			if e, ok := e.(pointer.Event); ok && e.Buttons.Contain(pointer.ButtonSecondary) {
-				if f, ok := u.fileOf(path); ok {
-					u.pop = &popup{at: u.pressed, path: path, items: u.recordingMenu(f)}
-				}
+			p, ok := e.(pointer.Event)
+			switch {
+			case !ok:
+			case p.Kind != pointer.Press:
+				r.since = time.Time{}
+			case p.Source == pointer.Touch:
+				r.since, r.held = gtx.Now, false
+			case p.Buttons.Contain(pointer.ButtonSecondary):
+				u.menuOf(path)
 			}
+		}
+		if !r.since.IsZero() && gtx.Now.Sub(r.since) > 500*time.Millisecond {
+			r.since, r.held = time.Time{}, true
+			u.menuOf(path)
 		}
 	}
 	for u.share.Clicked(gtx) {
@@ -110,6 +130,13 @@ func (u *UI) updateMenus(gtx layout.Context) {
 		if f, ok := u.chosen(); ok {
 			u.askDelete(f)
 		}
+	}
+}
+
+// menuOf a recording, where it was pressed.
+func (u *UI) menuOf(path string) {
+	if f, ok := u.fileOf(path); ok {
+		u.pop = &popup{at: u.pressed, path: path, items: u.recordingMenu(f)}
 	}
 }
 
@@ -245,14 +272,19 @@ func (u *UI) give(f file, words, path string) {
 
 // ---------- deleting ----------
 
-// askDelete - never without a yes. The files go to the Recycle Bin.
+// askDelete - never without a yes. The files go to the Recycle Bin; a phone has none.
 func (u *UI) askDelete(f file) {
 	if u.c.Recycle == nil {
 		return
 	}
-	what := T("The recording will go to the Recycle Bin; it can be taken back from there.", "Запись уйдёт в корзину Windows, оттуда её можно вернуть.")
+	what, both := T("The recording will go to the Recycle Bin; it can be taken back from there.", "Запись уйдёт в корзину Windows, оттуда её можно вернуть."),
+		T("The recording and its text will go to the Recycle Bin; they can be taken back from there.", "Запись и её текст уйдут в корзину Windows, оттуда их можно вернуть.")
+	if u.c.Phone {
+		what, both = T("It will be gone for good: a phone has no Recycle Bin.", "Она удалится насовсем: корзины на телефоне нет."),
+			T("The recording and its text will be gone for good: a phone has no Recycle Bin.", "Запись и её текст удалятся насовсем: корзины на телефоне нет.")
+	}
 	if len(textsOf(f.path)) > 0 {
-		what = T("The recording and its text will go to the Recycle Bin; they can be taken back from there.", "Запись и её текст уйдут в корзину Windows, оттуда их можно вернуть.")
+		what = both
 	} else if t := u.anyText(f.path); t != "" { // made elsewhere: not ours to delete
 		what += F(" The file “%s” stays.", " Файл «%s» останется.", filepath.Base(t))
 	}
@@ -295,7 +327,12 @@ func (u *UI) remove(f file) {
 			u.sel, u.sound.at, u.sound.pending, u.text.doc = next, 0, false, nil
 			u.mu.Unlock()
 		}
-		u.say(false, T("In the Recycle Bin: ", "В корзине: ")+titleOf(f.name, time.Now()))
+		if u.c.Phone {
+			u.later(func() { u.inside = false })
+			u.say(false, T("Deleted: ", "Удалено: ")+titleOf(f.name, time.Now()))
+		} else {
+			u.say(false, T("In the Recycle Bin: ", "В корзине: ")+titleOf(f.name, time.Now()))
+		}
 		u.scan()
 	})
 }
