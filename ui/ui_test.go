@@ -376,7 +376,7 @@ func TestPicture(t *testing.T) {
 		}
 	}
 	r.u.th.Shaper = shaper(r.u.c.Fonts)
-	r.u.c.Version = "0.3.2"
+	r.u.c.Version = "0.4.0"
 	w, err := headless.NewWindow(rigW*2, rigH*2)
 	if err != nil {
 		t.Skip("no GPU here: ", err)
@@ -427,7 +427,7 @@ func TestPicture(t *testing.T) {
 	r.u.text = newTextState(r.u.c)
 	r.press("Скрыть")
 	r.press("Расшифровывать сразу")
-	n := &news{auto: true, s: update.State{Phase: update.Available, Release: update.Release{Version: "0.3.3", RU: "Стало лучше."}}}
+	n := &news{auto: true, s: update.State{Phase: update.Available, Release: update.Release{Version: "0.4.1", RU: "Стало лучше."}}}
 	r.u.c.Updates, r.u.c.SaveAuto, r.u.auto.Value = n, func(bool) {}, true
 	r.press("Меню")
 	shot("menu.png")
@@ -435,7 +435,7 @@ func TestPicture(t *testing.T) {
 	r.press("Английская расшифровка")
 	shot("settings.png")
 	r.press("Меню")
-	r.press("Обновить до 0.3.3")
+	r.press("Обновить до 0.4.1")
 	n.s.Phase = update.Available
 	shot("updates.png")
 	r.u.c.Updates = nil
@@ -449,12 +449,12 @@ func TestPicture(t *testing.T) {
 		r.press("Скрыть")
 		r.u.setFolder(d)
 		r.press("Скрыть")
-		r.see("16 декабря")
-		r.press("16 декабря")
+		r.see("Вчера, 19:00")
+		r.press("Вчера, 19:00")
 		r.see("Осталось три вещи")
 		r.tape = tape{path: r.u.sel, at: 72 * time.Second}
 		shot("text.png")
-		r.click("Запись Встреча 2026-12-16 14-12", pointer.ButtonSecondary)
+		r.click("Запись Встреча 2026-12-23 19-00-22", pointer.ButtonSecondary)
 		shot("right.png")
 		r.press("Удалить…")
 		shot("delete.png")
@@ -477,8 +477,13 @@ func TestPicture(t *testing.T) {
 		r.press("English")
 		r.u.setFolder(d)
 		r.press("Hide")
-		r.see("16 December")
-		r.press("16 December")
+		r.until("the English folder", func() bool { // the same days are in the Russian one
+			r.u.mu.Lock()
+			defer r.u.mu.Unlock()
+			return len(r.u.files) > 0 && strings.HasPrefix(filepath.Base(r.u.files[0].path), "Meeting")
+		})
+		r.see("Yesterday, 19:00")
+		r.press("Yesterday, 19:00")
 		r.see("Three things")
 		r.tape = tape{path: r.u.sel, at: 72 * time.Second}
 		shot("text-en.png")
